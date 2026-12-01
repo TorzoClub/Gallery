@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
-import { nextTick, Signal } from 'vait'
+import { nextMicrotask, Signal } from 'vait'
 
 import { global_queue } from 'utils/queue-load'
 import type { PhotoView } from 'pool/view'
@@ -95,7 +95,7 @@ export function usePhotoPriority(
     let mounted = true
     const resort_if_loading = () => {
       if (globalQueueIsLoading()) {
-        void nextTick().then(() => {
+        void nextMicrotask().then(() => {
           if (mounted) {
             resort()
           }

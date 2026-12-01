@@ -5,10 +5,10 @@ import { create } from 'zustand'
 import { devtools, persist } from 'zustand/middleware'
 import type { GalleryView, PhotoView } from 'pool/view'
 import { init as initScript } from './scripts'
-import { Memo, Signal } from 'vait'
+import { Reference, Signal } from 'vait'
 import { playTextBlip } from '../../utils/text-audio'
 
-const [ getScriptID, setScriptID ] = Memo(0)
+const [ getScriptID, setScriptID ] = Reference.tuple(0)
 const generateScriptID = () => {
   setScriptID(getScriptID() + 1)
   return getScriptID()

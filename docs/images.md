@@ -31,7 +31,7 @@ source/原图 ──► optimized/…-sdr.avif   长边 ≤ max_image_dimension�
 
 ### 全局串行
 
-所有真正的图片转换共享一个实例级 `vait` `Sequence` 队列：同一时刻只处理一张照片/头像，而不是只保证单张照片内部串行。排队范围包括：
+所有真正的图片转换共享一个实例级 `vait` `Executor` 队列（`capacity` 为 1）：同一时刻只处理一张照片/头像，而不是只保证单张照片内部串行。排队范围包括：
 
 - 投稿、后台新增/替换照片的 `prepareImage`
 - 后台“重新生成图片”的 `refreshThumb`

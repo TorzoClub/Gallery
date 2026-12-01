@@ -1,6 +1,6 @@
 import { pipe } from 'ramda'
 import { useId, useMemo } from 'react'
-import { Wait, Memo, Signal, nextTick } from 'vait'
+import { Wait, Reference, Signal, nextMicrotask } from 'vait'
 import { findListByProperty, removeListItemByIdx } from './common'
 import useSWR from 'swr'
 
@@ -89,11 +89,11 @@ const removeTaskBySrc = (queue: LoadTask[], src: Src) =>
   )
 
 export function QueueLoad() {
-  const [getWorkingStatus, setWorkingStatus] = Memo(false)
-  const [getQueue, setQueue] = Memo<LoadTask[]>([])
+  const [getWorkingStatus, setWorkingStatus] = Reference.tuple(false)
+  const [getQueue, setQueue] = Reference.tuple<LoadTask[]>([])
   const setQueueSafely = pipe(resortQueue, setQueue)
 
-  const [getConcurrentTasks, setConcurrentTasks] = Memo<LoadTask[]>([])
+  const [getConcurrentTasks, setConcurrentTasks] = Reference.tuple<LoadTask[]>([])
   const cache = new Map<Src, LoadResult>()
   const loaded_signal = Signal<{ src: string, data: LoadResult }>()
   const load_failure_signal = Signal<{ src: string, e: any }>()
@@ -102,7 +102,7 @@ export function QueueLoad() {
     cache.set(src, data)
   })
 
-  const [isLoading, setLoading] = Memo(false)
+  const [isLoading, setLoading] = Reference.tuple(false)
   function startLoad() {
     if (getQueue().length === 0) {
       setLoading(false)
@@ -170,8 +170,8 @@ export function QueueLoad() {
       if (idx === -1) {
         const p = (priority === undefined) ? 1 : priority
         setQueue(addTask(queue, { src, priority: p }))
-        // nextTick().then(startLoad)
-        nextTick().then(() => getWorkingStatus() && startLoad())
+        // nextMicrotask().then(startLoad)
+        nextMicrotask().then(() => getWorkingStatus() && startLoad())
       } else {
         const task = queue[idx]
         setQueue(

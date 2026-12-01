@@ -4,7 +4,7 @@ import { nextMicrotask, Signal } from 'vait'
 import { global_queue } from 'utils/queue-load'
 import type { PhotoView } from 'pool/view'
 
-const { isLoading: globalQueueIsLoading, load: globalQueueLoad } = global_queue
+const { isLoading: globalQueueIsLoading, send: globalQueueSend } = global_queue
 
 function useScrollDirection() {
   const previous_scroll_y = useRef<number>(window.scrollY)
@@ -77,7 +77,7 @@ export function usePhotoPriority(
       }
       const [direction, photo_coefficient, avatar_coefficient] = PRIORITY[position][get_direction()]
       const sort = direction * index
-      globalQueueLoad(src, photo_coefficient * visible.length + sort)
+      globalQueueSend(src, photo_coefficient * visible.length + sort)
 
       if (photo.member !== null) {
         const avatar = photo.member.avatar_thumb_url
@@ -85,7 +85,7 @@ export function usePhotoPriority(
         const current = member_priority.get(avatar)
         if (current === undefined || next_priority > current) {
           member_priority.set(avatar, next_priority)
-          globalQueueLoad(avatar, next_priority)
+          globalQueueSend(avatar, next_priority)
         }
       }
     })
@@ -105,20 +105,21 @@ export function usePhotoPriority(
 
     window.addEventListener('resize', resort_if_loading)
     window.addEventListener('scroll', resort_if_loading)
-    const cancel = refreshed.receive(() => {
-      resort()
-      global_queue.startWorking()
-    })
 
-    // 瀑布流首次布局可能早于这个 effect 注册 refreshed 信号；图片队列不能只等信号。
-    // 先开始工作，等首屏 DOM 就绪后再按可见性排一次优先级。
-    global_queue.startWorking()
-    const start_timer = window.setTimeout(() => {
-      if (mounted) {
-        resort()
+    // 先写入优先级再启动队列：Conveyor 的 backlogsSorting 只能重排 waiting 任务，
+    // 一旦按挂载顺序（缩略图、头像交错）开始下载就改不回来了。
+    // pool 还没到、一张照片都没有时也不启动，等 photos 到达后 effect 重跑再排。
+    const startIfReady = () => {
+      resort()
+      if (photos.length > 0) {
         global_queue.startWorking()
       }
-    }, 0)
+    }
+
+    const cancel = refreshed.receive(startIfReady)
+
+    // 瀑布流首次布局可能早于这个 effect 注册 refreshed 信号；0ms 后按首屏 DOM 排一次优先级再启动。
+    const start_timer = window.setTimeout(startIfReady, 0)
 
     return () => {
       mounted = false
@@ -127,5 +128,5 @@ export function usePhotoPriority(
       window.removeEventListener('scroll', resort_if_loading)
       cancel()
     }
-  }, [refreshed, resort])
+  }, [photos.length, refreshed, resort])
 }

@@ -29,11 +29,11 @@
   },
   "packageManager": "pnpm@12.18.0",
   "dependencies": {
-    "@hono/node-server": "^2.1.5",
+    "@hono/node-server": "^2.1.11",
     "@juggle/resize-observer": "^3.4.0",
     "busboy": "^1.6.0",
     "clsx": "^2.1.1",
-    "hono": "^4.13.13",
+    "hono": "^4.13.23",
     "html-to-image": "^1.11.13",
     "html2canvas": "^1.4.1",
     "immutable": "^5.1.9",

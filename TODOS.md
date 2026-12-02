@@ -38,7 +38,7 @@
 - [x] HEIC/HEIF：原生上传、pillow_heif SDR、Apple HEIC HDR gain map；前端不再使用 heic-convert。
 - [x] 图片管线 Phase 1：libavif HDR AVIF、CICP/gain map 探测、HDR 详情回退和 Docker-first 环境，见 [docs/images.md#hdr](docs/images.md#hdr)。
 - [x] 低内存保护：图片转换全局串行；图片请求等待上限 360 秒；Vitest 单测/集成测试超时 180 秒。
-- [ ] Node 26 下 Docker check 的 storage-image HEIC 用例结束后会报 “A FileHandle object was closed during garbage collection”（ERR_INVALID_STATE）：260 个测试本身通过，但 Vitest 以 unhandled error 失败、check 退出码非 0。需检查图片流/文件句柄是否显式关闭，修好后让 Docker check 通过。
+- [x] Node 26 下 Docker check 的 FileHandle GC 报错：根因是测试里 4 处图片响应没有消费 body（`readImageStream` 先 `fs.open`，未消费的响应把 FileHandle 留到 GC）；已改为消费并断言响应体，Docker check 连续通过。
 - [ ] 浏览器 UI 交互测试（公开页投稿/投票、后台编辑、配置表单）。
 - [ ] 真实部署的 CI/CD 和密钥管理：镜像构建/发布已完成；服务器部署仍手动执行，GHCR 包可见性需手动设置。
 - [ ] Docker 构建未注入 Git SHA，生产 ReportCard 显示 `githash: N/A`：`.dockerignore` 排除了 `.git`，`build-info.config.ts` 在 `pnpm build` 时执行 `git rev-parse --short HEAD` 失败，回退为 `N/A`。修复方向：GitHub Actions 把 commit SHA 作为 `GIT_HASH` build arg 传入，Dockerfile build 阶段声明 `ARG`/`ENV`，`build-info.config.ts` 优先读取该环境变量；构建后确认镜像页面的 `githash` 不再是 `N/A`。

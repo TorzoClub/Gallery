@@ -1,4 +1,4 @@
-import React, { ReactNode, useEffect, useRef } from 'react'
+import React, { type CSSProperties, ReactNode, useEffect, useRef } from 'react'
 import { thunkify, curry, pipe } from 'ramda'
 import { Reference } from 'vait'
 
@@ -90,7 +90,11 @@ export function Slit(p: SlitProps) {
   }, [p.keepTransition, p.open])
 
   return (
-    <div className="slit-wrapper" ref={ slit_wrapper_ref }>
+    <div
+      className="slit-wrapper"
+      ref={ slit_wrapper_ref }
+      style={{ '--slit-height-duration': `${__OPENING_DURATION__}ms` } as CSSProperties}
+    >
       <div className="slit" ref={ slit_ref }>
         <div className="slit-inner">
           { p.open ? p.children : null }

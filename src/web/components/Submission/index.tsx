@@ -75,6 +75,8 @@ export type Script = {
   show_select_timeout: number
   selects: Select[]
   instant?: boolean
+  /** 不套 ScriptPlayer，直接把 Content 放进投稿内容区。 */
+  bare?: boolean
 }
 
 type QQNum = string | null
@@ -482,15 +484,29 @@ export default function Submission({ gallery }: { gallery: GalleryView }) {
   return (
     <SubmissionLifetime.Provider value={lifetime}>
       <div className={s.Submission}>
-        <ScriptPlayer
-          key={current_script.id}
-          script={current_script}
-          changeScript={s => {
-            setTimeout(() => {
-              setCurrentScript(() => s)
-            })
-          }}
-        />
+        {current_script.bare ? (
+          <RenderContent
+            key={current_script.id}
+            showContentWaittime={current_script.show_content_waittime ?? 0}
+            Content={current_script.Content}
+            instant={current_script.instant ?? false}
+            changeScript={s => {
+              setTimeout(() => {
+                setCurrentScript(() => s)
+              })
+            }}
+          />
+        ) : (
+          <ScriptPlayer
+            key={current_script.id}
+            script={current_script}
+            changeScript={s => {
+              setTimeout(() => {
+                setCurrentScript(() => s)
+              })
+            }}
+          />
+        )}
       </div>
     </SubmissionLifetime.Provider>
   )

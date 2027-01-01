@@ -12,6 +12,7 @@ import PhotoCreateOrEdit from './PhotoCreateOrEdit'
 import SubmittedPhotoCard from './SubmittedPhotoCard'
 
 import image_同装同装 from '../../assets/同装 同装.png'
+import image_big_thanks from './big_thanks.jpeg'
 import { getClientPoolState } from 'pool/store'
 import { memberMap } from 'pool/selectors'
 import { toPhotoView, type GalleryView, type PhotoView } from 'pool/view'
@@ -136,21 +137,23 @@ export function init(init_args : InitArgs) {
     }
   }
 
-  const THANKS_TEXT = '大感谢'
-  const THANKS_WAITTIME = 300
-
-  // 新相片由 SSE 推到瀑布流，贴上来的动画也由它触发（见 Gallery 的 usePhotoPresence），这里只说谢谢
+  // 新相片由 SSE 推到瀑布流，贴上来的动画也由它触发（见 Gallery 的 usePhotoPresence），这里只显示感谢图
   const script_大感谢 = () => {
-    return componentScript([], () => {
-      return (
-        <TextContentEffect
-          textContent={THANKS_TEXT}
-          showContentWaittime={THANKS_WAITTIME}
-          showClassName={s.ThanksShow}
-          hideClassName={s.ThanksHide}
-        />
-      )
-    })
+    return {
+      ...componentScript([], () => {
+        return (
+          <img
+            className={s.ThanksImage}
+            src={image_big_thanks}
+            alt="大感谢"
+            width={1152}
+            height={864}
+            data-thanks-image
+          />
+        )
+      }),
+      bare: true,
+    }
   }
 
   const script_PhotoCreateOrEditWithTitle = (title: string, type: 'CREATE' | 'EDIT', immediately = false) => componentScript([], ({ changeScript }) => {

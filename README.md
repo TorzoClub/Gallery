@@ -18,6 +18,8 @@ docker compose -f compose.dev.yaml run --rm api pnpm storage:init
 docker compose -f compose.dev.yaml up --build
 ```
 
+Docker 开发容器会轮询文件修改。macOS 上 bind mount 经常不把宿主机写入变成容器内的 inotify 事件，详见 [docs/configure.md](docs/configure.md)。
+
 宿主机也可以直接跑（没有 libavif 时只能生成 SDR）：
 
 ```bash

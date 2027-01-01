@@ -50,6 +50,29 @@ curl http://127.0.0.1:7001/healthz
 
 如果页面打不开，确认只启动了一个 `pnpm dev`，且没有旧的独立 Vite 端口进程。
 
+## Docker 开发时改了文件但页面或服务没更新
+
+`compose.dev.yaml` 把项目目录挂到容器 `/app`，文件内容会立刻出现在容器里。macOS 上 Colima/Docker 的 bind mount 经常不发送 inotify 事件，所以 `tsx watch` 和 Vite 默认 watcher 看不到修改。
+
+开发容器已设置：
+
+```yaml
+CHOKIDAR_USEPOLLING: "true"
+CHOKIDAR_INTERVAL: "300"
+```
+
+改完 `compose.dev.yaml` 后需要重新创建容器，不能只 `restart`：
+
+```bash
+docker compose -f compose.dev.yaml up -d --force-recreate
+```
+
+确认容器里已有这两个变量：
+
+```bash
+docker compose -f compose.dev.yaml exec api printenv CHOKIDAR_USEPOLLING CHOKIDAR_INTERVAL
+```
+
 ## 刷新后台深层路由 404
 
 生产模式由 Hono 做 SPA fallback。如果使用额外反向代理，直接转发到 Hono 即可，不要自己加 `try_files` 到不存在的静态目录。

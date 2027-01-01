@@ -24,6 +24,7 @@ pnpm dev
 
 - 只有一个端口：`HTTP_PORT`（默认 `7001`）。
 - 本地开发推荐 `docker compose -f compose.dev.yaml up --build`；HDR/HEIC 工具随镜像提供。宿主机没有 libavif/pillow_heif 时仍可看 SDR，但不能生成 HDR 或读取 HEIC。
+- Docker 开发容器设置了 `CHOKIDAR_USEPOLLING=true`、`CHOKIDAR_INTERVAL=300`。macOS 上 Colima/Docker 的 bind mount 经常不把宿主机写入变成容器内 inotify 事件，`tsx watch` 和 Vite 需要轮询才能看到文件修改。宿主机直接 `pnpm dev` 不走这组变量。
 - Hono 在 Node HTTP Server 最前面处理 API。
 - development 下非 API 请求进入同进程的 Vite middleware；production 下进入 Hono 的 `dist/client` 静态服务。
 - 公开页 `/explore`（`/` 重定向），About 页 `/behind`，取消投稿覆盖层 `/explore/cancelSubmission`（旧 `/cancelSubmission`、`/removingSubmission` 会重定向到这里），后台入口 `/admin`。

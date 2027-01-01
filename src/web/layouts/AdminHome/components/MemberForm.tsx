@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import type { Member } from './AdminConsole'
 import { createMember, removeMember, updateMember } from '../../../admin/api/member'
-import { uploadImage } from '../../../api/upload'
+import { useAdminUpload } from './useAdminUpload'
 import { getApiErrorMessage } from '../../../admin/utils/errors'
 import styles from './MemberForm.module.scss'
 
@@ -24,7 +24,7 @@ export type MemberFormProps = {
   /** 上一次离开时没保存的输入；翻到三级页面再翻回来时用它恢复 */
   draft?: MemberFormDraft
   onDraftChange?(draft: MemberFormDraft): void
-  onBusyChange?(busy: boolean): void
+  onBusyChange?(busy: boolean, uploadLabel: string | null): void
   /** 头像和“QQ 号 + 昵称”并排（名单簿最宽布局）。没有说明文字和“更换头像”按钮，点头像本身选图 */
   avatarBeside?: boolean
   onClose(): void
@@ -43,6 +43,7 @@ export function MemberForm({
   const [avatar_file, setAvatarFile] = useState<File | null>(draft?.avatarFile ?? null)
   const [avatar_preview, setAvatarPreview] = useState<string | null>(member?.avatarUrl ?? null)
   const [busy, setBusy] = useState(false)
+  const { upload, uploadLabel } = useAdminUpload()
   const [error, setErrorText] = useState('')
   // 出错提示挂在哪个输入项下面；form 表示整张表单的错误（接口失败等），放在最后
   const [error_at, setErrorAt] = useState<ErrorAt>('form')
@@ -79,9 +80,9 @@ export function MemberForm({
   }, [qq, nickname, avatar_file])
 
   useEffect(() => {
-    onBusyChange?.(busy)
+    onBusyChange?.(busy, uploadLabel)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [busy])
+  }, [busy, uploadLabel])
 
   const selectFile = (file: File) => {
     if (object_url_ref.current !== null) {
@@ -141,7 +142,7 @@ export function MemberForm({
     try {
       const avatar_temp_id = avatar_file === null
         ? undefined
-        : (await uploadImage(avatar_file)).temp_id
+        : (await upload(avatar_file)).temp_id
 
       if (mode === 'create') {
         if (avatar_temp_id === undefined) {
@@ -313,7 +314,7 @@ export function MemberForm({
                 取消
               </button>
               <button type="submit" className={styles.primaryButton} disabled={busy}>
-                {busy ? '保存中…' : mode === 'create' ? '创建成员' : '保存修改'}
+                {uploadLabel ?? (busy ? '保存中…' : mode === 'create' ? '创建成员' : '保存修改')}
               </button>
             </div>
           )}

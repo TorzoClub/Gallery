@@ -2,7 +2,7 @@
 
 同装相册是一个面向活动照片征集、展示和投票的相册站点。公开页用于浏览相册、投稿和投票；后台用于管理相册、相片、成员、投票和运行期配置。
 
-`/explore` 新投稿在原图和相片记录都落盘后就显示“大感谢”。相片先上墙，再通过 SSE 原位更新缩略图和大图；关掉页面也会继续处理。只上传到临时目录还不算投稿。
+`/explore` 新投稿在原图和相片记录都落盘后即受理，不等图片转换。投稿机进纸完成并收到受理确认后，播放成功音，停留 3 秒，再滚到页顶显示“大感谢”。相片通过 SSE 上墙并原位更新缩略图和大图；关掉页面也会继续处理。只上传到临时目录还不算投稿。
 
 当前是**单体 SPA + dispatch API**：同一个 Node HTTP Server 监听唯一端口，Hono 在后端最前面处理 API；development 的非 API 请求进入同进程 Vite middleware，production 由 Hono 提供 `dist/client`。旧 `server/`、`web/` 已从当前分支移除，归档在 [`legacy-v3`](https://github.com/TorzoClub/Gallery/tree/legacy-v3) 分支，只作历史参考，不参与当前构建。
 

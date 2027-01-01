@@ -210,15 +210,6 @@
   padding: 0 4px;
 }
 
-.grille {
-  width: 111.2px;
-  height: 22px;
-  /* 横向 space：孔在任意宽度里均匀铺满，两端不会出现被切掉的半个孔 */
-  background: radial-gradient(circle, #3a4045 1.3px, transparent 1.8px) 0 0 / 5.8px 7px space repeat;
-  filter: drop-shadow(0 1px 0 rgb(255 255 255 / .8));
-  opacity: .75;
-}
-
 .lamps {
   display: flex;
   gap: 14px;

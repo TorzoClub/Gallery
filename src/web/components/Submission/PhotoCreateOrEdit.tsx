@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import ImageUploadingImport from 'react-images-uploading'
 import { v4 as uuid } from 'uuid'
 
@@ -14,11 +14,13 @@ import { photoViewFromDTO, submittedPhotoView, type PhotoView } from 'pool/view'
 import { samplePreview } from './preview'
 import { useSubmissionIntent } from './useSubmissionIntent'
 import { useSubmittedPhoto } from './useSubmittedPhoto'
+import UploadDrive from './UploadDrive'
+import { returnToTop, startFeed } from './upload-motion'
+import { createFeedTicker, playAccessGrantedSound } from 'utils/access-audio'
 
 import s from './PhotoCreateOrEdit.module.scss'
 import { LoadingMask } from 'components/LoadingMask'
 import { global_queue, useQueueload } from 'utils/queue-load'
-import SkeuomorphismButton from 'components/SkeuomorphismButton'
 import { PhotoCardPaper, photoCardBottomMin, photoCardCover, photoCardFrame } from 'components/PhotoCard'
 
 // Vite's CJS interop for this package can expose the module exports object as
@@ -39,8 +41,6 @@ type SelectedImage = {
 type PendingRequest = { request: SubmissionRequest; crc32: number }
 const SUPPORTED_TYPES = ['webp', 'avif', 'jpeg', 'jpg', 'png', 'gif', 'heic', 'heif']
 
-/** 表单这张拍立得的宽度；摆正、不贴纸胶带 */
-const CARD_WIDTH = 320
 /** 还没选图时，相纸上的空位按 4:3 */
 const EMPTY_COVER: ImageSize = { width: 4, height: 3 }
 /** 投稿成功、切到“大感谢”后，本人相片延迟上墙。 */
@@ -57,14 +57,27 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
   const lifetime = useContext(SubmissionLifetime)
   const { photo: original, gallery_id, qq_num } = useSubmissionStore.getState()
   const photo = useSubmittedPhoto(original)
-  const [isProcessing, setProcessing] = useState(false)
+  const [phase, setPhase] = useState<'idle' | 'sending' | 'accepted'>('idle')
+  const isProcessing = phase !== 'idle'
   const [progress, setProgress] = useState<number | null>(null)
+  const paper = useRef<HTMLDivElement>(null)
+  const [cardWidth, setCardWidth] = useState(320)
+  useLayoutEffect(() => {
+    const el = paper.current!
+    const measure = () => {
+      if (el.clientWidth > 0) setCardWidth(el.clientWidth)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
   const [description, setDescription] = useState(photo?.desc || '')
   const [selected, setSelected] = useState<SelectedImage | null>(null)
   const preview = useRef<SubmissionPreview | undefined>(undefined)
   const [pending, setPending] = useState<PendingRequest | null>(null)
   // 上传也在租期内。受理成功由服务端释放，表单离开或结果不明时停止续租。
-  useSubmissionIntent(!photo && (isProcessing || !pending), gallery_id, qq_num)
+  useSubmissionIntent(!photo && (phase === 'sending' || !pending), gallery_id, qq_num)
 
   async function handleSubmit() {
     if (isProcessing) return
@@ -79,21 +92,33 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
     const { signal } = lifetime.current
     let release: (() => void) | undefined
     let timer: number | undefined
+    const tick = createFeedTicker()
+    const feed = selected ? startFeed(window, signal, position => {
+      paper.current?.style.setProperty('--fed', `${position}%`)
+      setProgress(Math.floor(position))
+      tick(position)
+    }) : undefined
     function finish() {
       signal.removeEventListener('abort', finish)
       window.clearTimeout(timer)
+      feed?.stop()
       release?.()
     }
+    function reset() {
+      paper.current?.style.removeProperty('--fed')
+      setPhase('idle')
+      setProgress(null)
+    }
     signal.addEventListener('abort', finish)
-    setProcessing(true)
+    setPhase('sending')
     try {
       let uploaded
       if (selected && !pending) {
-        setProgress(0)
-        uploaded = await uploadImage(selected.file, { onProgress: setProgress })
-        setProgress(null)
+        uploaded = await uploadImage(selected.file, { onProgress: feed?.onProgress })
       }
       if (signal.aborted) return
+      // 无可计算长度的上传也会走到这里；手动确认复用已上传的文件。
+      feed?.onProgress(100)
 
       let updated_photo: PhotoView
       if (photo) {
@@ -138,19 +163,26 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
         updated_photo = photoViewFromDTO(accepted)
       }
       if (signal.aborted) return
+      if (feed) {
+        setPhase('accepted')
+        await feed.finish()
+        if (signal.aborted) return
+        playAccessGrantedSound()
+        await returnToTop(window, signal)
+        if (signal.aborted) return
+      }
       useSubmissionStore.setState({ photo: updated_photo })
       onUpdateDone(updated_photo)
       timer = window.setTimeout(finish, SSE_RELEASE_DELAY_MS)
     } catch (err) {
       finish()
-      setProcessing(false)
-      setProgress(null)
+      reset()
       if (!uncertainResult(err)) setPending(null)
       if (!signal.aborted) {
         alert(`错误: ${err instanceof Error ? err.message : String(err)}`)
       }
     } finally {
-      if (signal.aborted) setProcessing(false)
+      if (signal.aborted) reset()
     }
   }
 
@@ -163,8 +195,8 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
   }
 
   const cover_size = selected?.size ?? photo ?? EMPTY_COVER
-  const frame = photoCardFrame(CARD_WIDTH)
-  const { cover_width, cover_height, sideways } = photoCardCover(CARD_WIDTH, cover_size)
+  const frame = photoCardFrame(cardWidth)
+  const { cover_width, cover_height, sideways } = photoCardCover(cardWidth, cover_size)
   const image_props = {
     className: sideways ? `${s.CoverImage} ${s.CoverImageSideways}` : s.CoverImage,
     style: sideways ? { width: cover_height, height: cover_width } : undefined,
@@ -173,7 +205,13 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
   const locked = isProcessing || pending !== null
 
   return (
-    <div style={{ position: 'relative' }}>
+    <UploadDrive
+      paperRef={paper}
+      busy={isProcessing}
+      progress={progress}
+      action={pending && !isProcessing ? '确认投稿' : photo && !selected ? '保存' : '提交'}
+      onUpload={handleSubmit}
+    >
       <ImageUploading
         value={[]}
         maxNumber={1}
@@ -195,7 +233,7 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
         }}
       >
         {({ onImageUpload, isDragging, dragProps }) => (
-          <PhotoCardPaper className={s.Card} width={CARD_WIDTH} frame={frame} has_bottom tape={false}>
+          <PhotoCardPaper className={s.Card} width={cardWidth} frame={frame} has_bottom tape={false}>
             <button
               type="button"
               className={['cover-area', s.CoverButton, isDragging ? s.IsDragging : ''].join(' ')}
@@ -231,7 +269,7 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
                 </span>
               )}
             </button>
-            <div className="bottom-area" style={{ minHeight: `${photoCardBottomMin(CARD_WIDTH)}px` }}>
+            <div className="bottom-area" style={{ minHeight: `${photoCardBottomMin(cardWidth)}px` }}>
               <textarea
                 value={description}
                 disabled={locked}
@@ -245,15 +283,7 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
           </PhotoCardPaper>
         )}
       </ImageUploading>
-
-      <div style={{ marginTop: '20px' }}>
-        <SkeuomorphismButton disabled={isProcessing} onClick={handleSubmit}>
-          {progress !== null ? `上传中 ${progress}%` : pending ? '确认投稿' : '提 交'}
-        </SkeuomorphismButton>
-      </div>
-
-      {isProcessing && progress === null && <LoadingMask opacity={0.7} />}
-    </div>
+    </UploadDrive>
   )
 }
 

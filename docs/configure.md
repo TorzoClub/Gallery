@@ -70,7 +70,7 @@ CORS_ORIGINS=http://10.0.0.5:3000
 ### 监听地址与公开 URL
 
 - `HTTP_HOSTNAME` 是服务器绑定地址，不是域名，也不是 `Host` 校验：`0.0.0.0` 监听所有网卡，`127.0.0.1` 仅本机，`10.0.0.5` 仅该网卡。浏览器不能直接访问 `0.0.0.0`。
-- 演示显影：在 `.env.development` 设 `SUBMISSION_STAGE_DELAY_MS=30000`，重启 `pnpm dev` 或重新执行 `docker compose -f compose.dev.yaml up`。受理和「大感谢」不等待；缩略图完成后等 30 秒再显示，SDR 和 HDR 检测/转换各再等 30 秒才开放大图。跳过的阶段不等待，实际耗时还要加上排队和转换时间。等待不占用转换队列，不影响编辑、头像、后台重建或历史补色。
+- 演示显影：在 `.env.development` 设 `SUBMISSION_STAGE_DELAY_MS=30000`，重启 `pnpm dev` 或重新执行 `docker compose -f compose.dev.yaml up`。该值不影响受理和投稿机的进纸、回顶时长；缩略图完成后等 30 秒再显示，SDR 和 HDR 检测/转换各再等 30 秒才开放大图。跳过的阶段不等待，实际耗时还要加上排队和转换时间。等待不占用转换队列，不影响编辑、头像、后台重建或历史补色。
 - `HTTP_PORT` 是唯一 HTTP 端口。development 和 production 都使用它；Vite 不再单独监听端口。
 - `PUBLIC_BASE_URL` 是浏览器实际访问的 origin，用于生成图片绝对 URL；它不控制监听。远程访问时若仍写 `http://localhost:<port>`，图片会指向访问者自己的机器。
 - 三者示例：监听 `0.0.0.0:3000`，并通过 `http://10.0.0.5:3000` 访问时，应设置 `HTTP_HOSTNAME=0.0.0.0`、`HTTP_PORT=3000`、`PUBLIC_BASE_URL=http://10.0.0.5:3000`。

@@ -684,6 +684,7 @@ function DetailPage({ mode, member, canDelete, submissions, paging, draft, onDra
   const title = useFocusOnMount()
   const form_id = useId()
   const [busy, setBusy] = useState(false)
+  const [uploadLabel, setUploadLabel] = useState<string | null>(null)
   const total = submissions?.length ?? 0
 
   return (
@@ -706,7 +707,7 @@ function DetailPage({ mode, member, canDelete, submissions, paging, draft, onDra
             />
           )}
           <button type="submit" form={form_id} className={styles.saveButton} disabled={busy}>
-            {busy ? '保存中…' : mode === 'create' ? '创建成员' : '保存修改'}
+            {uploadLabel ?? (busy ? '保存中…' : mode === 'create' ? '创建成员' : '保存修改')}
           </button>
         </div>}
       </div>
@@ -722,7 +723,10 @@ function DetailPage({ mode, member, canDelete, submissions, paging, draft, onDra
             formId={form_id}
             draft={draft}
             onDraftChange={onDraftChange}
-            onBusyChange={setBusy}
+            onBusyChange={(saving, label) => {
+              setBusy(saving)
+              setUploadLabel(label)
+            }}
             onClose={onBack}
             onSaved={onSaved}
           />}

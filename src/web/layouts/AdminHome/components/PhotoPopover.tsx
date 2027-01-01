@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react'
 import type { AdminGalleryDTO } from '@shared/dto'
 import Popover from '../../../components/Popover'
 import { adminMutate } from '../../../admin/api/client'
-import { uploadImage } from '../../../api/upload'
+import { useAdminUpload } from './useAdminUpload'
 import { getApiErrorMessage } from '../../../admin/utils/errors'
 import { processingFailed, processingLabel, rebuildPhoto } from '../admin-photo'
 import styles from './PhotoPopover.module.scss'
@@ -21,6 +21,7 @@ function Actions({
   onClose,
 }: Omit<Props, 'trigger'> & { onClose(): void }) {
   const [saving, setSaving] = useState(false)
+  const { upload, uploadLabel } = useAdminUpload()
   const [retrying, setRetrying] = useState(false)
   const [error, setError] = useState('')
   const [confirming, setConfirming] = useState(false)
@@ -49,7 +50,7 @@ function Actions({
     setSaving(true)
     setError('')
     try {
-      const uploaded = await uploadImage(file)
+      const uploaded = await upload(file)
       await adminMutate('adminUpdatePhoto', {
         photo_id: photo.id,
         gallery_id,
@@ -172,7 +173,7 @@ function Actions({
             disabled={busy}
             onClick={() => file_ref.current?.click()}
           >
-            {saving ? '处理中…' : '替换图片'}
+            {uploadLabel ?? (saving ? '处理中…' : '替换图片')}
           </button>
           <button
             type="button"

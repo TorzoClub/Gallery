@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { MemberDTO } from '@shared/dto'
 import Popover from '../../../components/Popover'
 import { createPhoto } from '../../../admin/api/photo'
-import { uploadImage } from '../../../api/upload'
+import { useAdminUpload } from './useAdminUpload'
 import { getApiErrorMessage } from '../../../admin/utils/errors'
 import styles from './AddPhotoPopover.module.scss'
 
@@ -29,6 +29,7 @@ function AddPhotoForm({
   const [file, setFile] = useState<File | null>(null)
   const [preview_url, setPreviewUrl] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const { upload, uploadLabel } = useAdminUpload()
   const [error, setError] = useState('')
   const file_ref = useRef<HTMLInputElement>(null)
   const object_url_ref = useRef<string | null>(null)
@@ -87,7 +88,7 @@ function AddPhotoForm({
     setBusy(true)
     setError('')
     try {
-      const uploaded = await uploadImage(file)
+      const uploaded = await upload(file)
       await createPhoto({
         gallery_id,
         member_id: Number(author_id),
@@ -199,7 +200,7 @@ function AddPhotoForm({
           disabled={busy || eligible_members.length === 0}
           onClick={() => void handleCreate()}
         >
-          {busy ? '创建中…' : '创建照片'}
+          {uploadLabel ?? (busy ? '创建中…' : '创建照片')}
         </button>
       </div>
     </div>

@@ -3,19 +3,22 @@ import type { ClientMembersEvent, ClientPhotosEvent, ClientPool } from '@shared/
 import { fetchClientPool } from '../api/client-pool'
 import { mergeClientPool, mergeGalleryPhotos, mergePublicMembers } from './merge'
 import { connectPublicPoolEvents } from './events'
-import { createPublicPoolSseGate, type PendingPublicPoolSseUpdates } from './sse-gate'
+import { createPublicPoolSseGate, createSubmissionPhotoGate, type PendingPublicPoolSseUpdates } from './sse-gate'
 
 export type ClientPoolState =
   | { status: 'loading' }
-  | { status: 'ready'; pool: ClientPool }
+  | { status: 'ready'; pool: ClientPool; snapshot_id?: number }
   | { status: 'error'; error: Error }
 
 let state: ClientPoolState = { status: 'loading' }
 let load_promise: Promise<void> | null = null
 let close_events: (() => void) | null = null
+let snapshot_id = 0
+let awaiting_snapshot = false
 let pending_photos: ClientPhotosEvent | null = null
 let pending_members: ClientMembersEvent | null = null
 const public_sse_gate = createPublicPoolSseGate()
+const submission_gate = createSubmissionPhotoGate(applyVisibleGalleryPhotos)
 const listeners = new Set<() => void>()
 
 function emit(): void {
@@ -25,7 +28,7 @@ function emit(): void {
 }
 
 function setState(next: ClientPoolState): void {
-  state = next
+  state = next.status === 'ready' ? { ...next, snapshot_id } : next
   emit()
 }
 
@@ -63,6 +66,20 @@ export function replaceClientPool(pool: ClientPool): void {
 }
 
 export function applyGalleryPhotos(update: ClientPhotosEvent): void {
+  submission_gate.receive(update)
+}
+
+export function beginSubmissionPhotoDelay(gallery_id: number, crc32: number) {
+  const gallery = state.status === 'ready' ? state.pool.galleries.find(item => item.id === gallery_id) : null
+  return submission_gate.begin(gallery_id, crc32, new Set(gallery?.photos.map(photo => photo.id)))
+}
+
+function applyVisibleGalleryPhotos(update: ClientPhotosEvent): void {
+  // 在首份照片快照到达时才切换代次，重连期间补回的照片不是刚上墙的新稿。
+  if (awaiting_snapshot) {
+    snapshot_id++
+    awaiting_snapshot = false
+  }
   if (public_sse_gate.buffer({ type: 'photos', update })) {
     return
   }
@@ -71,7 +88,7 @@ export function applyGalleryPhotos(update: ClientPhotosEvent): void {
     return
   }
   const next = mergeGalleryPhotos(state.pool, update.galleries)
-  if (next !== state.pool) {
+  if (next !== state.pool || state.snapshot_id !== snapshot_id) {
     setState({ status: 'ready', pool: next })
   }
 }
@@ -157,6 +174,7 @@ export function ensureClientPoolEvents(): void {
     onPhotos: applyGalleryPhotos,
     onMembers: applyPublicMembers,
     onOpen() {
+      awaiting_snapshot = true
       if (state.status !== 'ready' && load_promise === null) {
         void reloadClientPool()
       }

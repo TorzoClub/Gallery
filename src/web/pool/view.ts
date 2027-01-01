@@ -8,7 +8,8 @@ import type {
   ClientPool,
   ClientVote,
 } from '@shared/client-pool'
-import type { PhotoDTO } from '@shared/dto'
+import type { PhotoDTO, PublicPhotoDTO } from '@shared/dto'
+import { publicPhotoProcessing, type PhotoProcessing } from '../../shared/photo-processing'
 import {
   memberAvatarUrl,
   photoOptimizedHdrUrl,
@@ -29,7 +30,7 @@ export type MemberView = ClientMember & {
   avatar_thumb_url: string
 }
 
-export type PhotoView = {
+export type PhotoView = PhotoProcessing & {
   id: number
   gallery_id: number
   index: number
@@ -89,7 +90,8 @@ export function toPhotoView(
 ): PhotoView {
   const member = memberById(members, photo.member_id)
   const member_view_data = member === null ? null : toMemberView(pool, member)
-  const thumb = photoThumbUrl(pool, photo)
+  const processing = publicPhotoProcessing(photo)
+  const thumb = processing.processing_status === 'RECEIVED' ? '' : photoThumbUrl(pool, photo)
   return {
     id: photo.id,
     gallery_id,
@@ -99,12 +101,12 @@ export function toPhotoView(
     format: photo.format,
     width: photo.width,
     height: photo.height,
-    has_hdr_optimized: photo.has_hdr_optimized,
+    ...processing,
     member_id: photo.member_id,
     member: member_view_data,
     src_url: photoSourceUrl(pool, photo),
-    src_optimized: photoOptimizedUrl(pool, photo),
-    src_optimized_hdr: photo.has_hdr_optimized ? photoOptimizedHdrUrl(pool, photo) : null,
+    src_optimized: processing.processing_status === 'READY' ? photoOptimizedUrl(pool, photo) : '',
+    src_optimized_hdr: processing.has_hdr_optimized ? photoOptimizedHdrUrl(pool, photo) : null,
     vote_count: 0,
     thumb,
     thumb_url: thumb,
@@ -114,7 +116,8 @@ export function toPhotoView(
   }
 }
 
-export function photoViewFromDTO(photo: PhotoDTO, is_voted = false): PhotoView {
+export function photoViewFromDTO(photo: PhotoDTO | PublicPhotoDTO, is_voted = false): PhotoView {
+  const processing = publicPhotoProcessing(photo)
   return {
     id: photo.id,
     gallery_id: photo.gallery_id,
@@ -124,15 +127,15 @@ export function photoViewFromDTO(photo: PhotoDTO, is_voted = false): PhotoView {
     format: photo.format,
     width: photo.width,
     height: photo.height,
-    has_hdr_optimized: photo.has_hdr_optimized,
+    ...processing,
     member_id: photo.member_id,
     member: photo.member === null ? null : { ...photo.member, qq_num: null },
     src_url: photo.src_url,
-    src_optimized: photo.src_optimized,
-    src_optimized_hdr: photo.src_optimized_hdr,
+    src_optimized: processing.processing_status === 'READY' ? photo.src_optimized : '',
+    src_optimized_hdr: processing.has_hdr_optimized ? photo.src_optimized_hdr : null,
     vote_count: photo.vote_count,
-    thumb: photo.thumb,
-    thumb_url: photo.thumb_url,
+    thumb: processing.processing_status === 'RECEIVED' ? '' : photo.thumb,
+    thumb_url: processing.processing_status === 'RECEIVED' ? '' : photo.thumb_url,
     is_voted,
     created_at: photo.created_at,
     updated_at: photo.updated_at,

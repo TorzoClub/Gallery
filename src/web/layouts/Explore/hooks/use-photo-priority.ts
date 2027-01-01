@@ -72,12 +72,11 @@ export function usePhotoPriority(
     const member_priority = new Map<string, number>()
     visible.forEach(({ photo, position }, index) => {
       const src = thumb_by_id.get(photo.id)
-      if (src === undefined) {
-        return
-      }
       const [direction, photo_coefficient, avatar_coefficient] = PRIORITY[position][get_direction()]
       const sort = direction * index
-      globalQueueSend(src, photo_coefficient * visible.length + sort)
+      if (src) {
+        globalQueueSend(src, photo_coefficient * visible.length + sort)
+      }
 
       if (photo.member !== null) {
         const avatar = photo.member.avatar_thumb_url

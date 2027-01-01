@@ -3,6 +3,7 @@ import * as z from 'zod'
 
 const EnvSchema = z.object({
   APP_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  SUBMISSION_STAGE_DELAY_MS: z.coerce.number().int().min(0).max(2_147_483_647).default(0),
   HTTP_PORT: z.coerce.number().int().min(1).max(65535).default(7001),
   HTTP_HOSTNAME: z.string().min(1).optional(),
   // Deprecated alias kept for existing env files.
@@ -27,6 +28,7 @@ export type AppEnv = z.infer<typeof EnvSchema>['APP_ENV']
 
 export type EnvConfig = Readonly<{
   app_env: AppEnv
+  submission_stage_delay_ms: number
   http_port: number
   hostname: string
   storage_path: string
@@ -84,6 +86,7 @@ export function loadEnvConfig(input: NodeJS.ProcessEnv = process.env): EnvConfig
 
   return Object.freeze({
     app_env: env.APP_ENV,
+    submission_stage_delay_ms: env.SUBMISSION_STAGE_DELAY_MS,
     http_port: env.HTTP_PORT,
     hostname,
     storage_path,

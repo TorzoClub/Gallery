@@ -260,7 +260,8 @@ export function constructApi(deps: Deps): Hono {
       // Web ReadableStream; cast only resolves the duplicate type identity.
       const body = Readable.toWeb(image.stream) as unknown as ReadableStream
       return c.body(body, 200, {
-        'Content-Type': kind === 'source' ? mimeTypeOf(file) : 'image/avif',
+        'Content-Type': kind === 'source' || (kind === 'thumb' && file.endsWith('.png'))
+          ? mimeTypeOf(file) : 'image/avif',
         'Content-Length': String(image.size),
         'Cache-Control': 'public, max-age=31536000, immutable',
       })

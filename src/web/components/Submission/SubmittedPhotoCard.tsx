@@ -2,12 +2,14 @@ import { useEffect } from 'react'
 import PhotoCard from 'components/PhotoCard'
 import type { PhotoView } from 'pool/view'
 import { global_queue } from 'utils/queue-load'
+import { useSubmittedPhoto } from './useSubmittedPhoto'
 
 /**
  * 成员自己的那张投稿：摆正、不贴纸胶带的 PhotoCard。
  * “你这不是已经投稿了吗？”、取消投稿确认页、碎纸机里都用它，和投稿表单是同一张相纸。
  */
-export default function SubmittedPhotoCard({ photo, width = 320 }: { photo: PhotoView; width?: number }) {
+export default function SubmittedPhotoCard({ photo: original, width = 320 }: { photo: PhotoView; width?: number }) {
+  const photo = useSubmittedPhoto(original) ?? original
   // 和原来的预览一样：这张可能先于瀑布流出现，图片队列要先开工
   useEffect(() => {
     global_queue.startWorking()
@@ -28,6 +30,9 @@ export default function SubmittedPhotoCard({ photo, width = 320 }: { photo: Phot
         height: photo.height,
         src: photo.src_url,
         thumb: photo.thumb_url,
+        processing_status: photo.processing_status,
+        average_color: photo.average_color,
+        preview_url: photo.preview_url,
       }}
       avatar={photo.member ? {
         width: 0,

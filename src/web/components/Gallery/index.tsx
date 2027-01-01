@@ -6,7 +6,7 @@ import './index.scss'
 import Title from 'components/Title'
 import Waterfall from 'components/Waterfall'
 import type { GalleryView, PhotoView } from 'pool/view'
-import PhotoCard, { getPhotoCardScatter, type CoverClickEvent, type PhotoCardScatter } from 'components/PhotoCard'
+import PhotoCard, { getPhotoCardScatter, type CoverClickEvent, type PhotoCardScatter, type PhotoCardVote } from 'components/PhotoCard'
 import Submission from 'components/Submission'
 import useSafeState from 'hooks/useSafeState'
 import { dateDiffInDays } from 'utils/date'
@@ -18,7 +18,9 @@ import { PinchMagnet, type MagnetPickup } from './PinchMagnet'
 import { playMagnetDropSound, primeMagnetAudio } from 'utils/magnet-audio'
 import { pickSaveFile, writeSaveFile } from 'utils/save-file'
 import { memberPath } from '../../routes'
-import { TAPE_DONE_MS, usePhotoPresence } from './usePhotoPresence'
+import { ENTER_TOTAL_MS, TAPE_DONE_MS, usePhotoPresence } from './usePhotoPresence'
+import { ProcessingBack, turnStyle, useProcessingTurn } from './ProcessingTurn'
+import { TEAR_MS } from './processing-motion'
 import {
   type GalleryLayout,
   getAdminGalleryLayoutForWidth,
@@ -139,7 +141,6 @@ function magnetReturnTarget(index: number): { x: number; y: number } {
  *   放手后        有磁粒就把磁粒放回去 220ms
  */
 const TEAR_LIFT_MS = 200
-const TEAR_MS = 180
 const COPY_SPAWN_MS = 380
 const COPY_TAPE_AT_MS = 1000
 const MAGNET_DROP_MS = 220
@@ -197,7 +198,7 @@ export type Props = {
   show_vote_button: boolean
   /** 还能放 / 收回磁粒（投票期、已确认 QQ、尚未提交） */
   vote_interactive?: boolean
-  gallery: GalleryView
+  gallery: GalleryView & { snapshot_id?: number }
   selected_id_list: number[]
   onClickVote?: (photo_id: number) => void
   onClickCover: (clickInfo: CoverClickEvent, photo_id: number) => void
@@ -215,7 +216,7 @@ export default ({
 }: Props) => {
   const layout = useWaterfallLayout()
   // 相片的出入场由数据变化驱动（SSE 推来新相片 / 删掉相片），时间线见 usePhotoPresence
-  const presence = usePhotoPresence(gallery.photos)
+  const presence = usePhotoPresence(gallery.photos, true, gallery.snapshot_id)
   const entering_ids = presence.entering
   const root = useRef<HTMLDivElement>(null)
   const { tapes, loose_id, falling, magnet_echoes, pull, landed, loosen } = useTape(root, loose_tape, gallery.photos.length > 0, entering_ids)
@@ -310,91 +311,34 @@ export default ({
 
   const waterfall_layout_node = useMemo(() => {
     const day_diff = dateDiffInDays(new Date(gallery.event_start), new Date)
+    const reduce = prefersReducedMotion()
     const items = presence.list.map(photo => {
-      const scatter = scatterFor(layout, photo)
       const selected = selected_id_list.includes(photo.id)
-      const card: FallingCard['card'] = {
-        id: photo.id,
-        hideMember: !photo.member,
-        name: photo.member ? photo.member.name : null,
-        desc: photo.desc,
-        photo: {
-          width: photo.width,
-          height: photo.height,
-          src: photo.src_url,
-          thumb: photo.thumb,
-          has_hdr_optimized: photo.has_hdr_optimized,
-        },
-        avatar: photo.member ? {
-          width: 0,
-          height: 0,
-          thumb: photo.member.avatar_thumb_url,
-          src: photo.member.avatar_thumb_url,
-        } : null,
-      }
+      const leaving = presence.leaving.has(String(photo.id))
       const busy = tapes.get(photo.id)
-      const is_entering = entering_ids.has(String(photo.id))
-      const is_leaving = presence.leaving.has(String(photo.id))
-      const with_magnet = show_vote_button && selected
-      const cell_class = is_leaving
-        ? 'photo-card-leaving'
-        : is_entering
-        ? 'photo-card-entering'
-        : busy !== undefined
-          ? [`photo-card-${busy.phase}`, busy.with_magnet ? 'with-magnet' : ''].filter(Boolean).join(' ')
-          : undefined
-      // 贴胶带的时候胶带是普通的一截（在播贴上去的动画），贴好了才又能撕
-      const pullable = !is_entering && !is_leaving && (busy === undefined || busy.phase === 'tearing' || busy.phase === 'asking')
       return {
         id: String(photo.id),
         node: (
-          <PhotoCardCell scatter={scatter} photoId={photo.id}>
-            {/* 入场动画放在这层：卡片自身的 transform 是倾斜，从一开始就是斜的。掉下去的是复印件，原件保留 */}
-            <div className={cell_class}>
-            <PhotoCard
-              {...card}
-              width={scatter.card_width}
-              tilt={{ rotate: scatter.rotate, x: scatter.offset_x }}
-              tape={{ x: scatter.tape_x, rotate: scatter.tape_rotate }}
-              tapeLoose={pullable ? {
-                state: busy === undefined ? 'idle' : busy.phase as 'tearing' | 'asking',
-                loose: loose_id === photo.id,
-                // 磁粒先取下来，掉下去的复印件上没有磁粒
-                onPull: () => pull(photo, card, scatter.rotate, with_magnet),
-              } : undefined}
-              copying={busy?.phase === 'copying'}
-              hand={is_entering || busy?.phase === 'copying' || busy?.phase === 'resticking'}
-              onClickCover={(click_info) => onClickCover(click_info, photo.id)}
-              renderAvatar={photo.member === null ? undefined : (avatar) => (
-                <button
-                  type='button'
-                  className='photo-card-member-link is-avatar'
-                  aria-label={`查看 ${photo.member?.name ?? ''} 的名单簿`}
-                  onClick={() => openMember(photo.member!.id)}
-                >
-                  {avatar}
-                </button>
-              )}
-              renderName={photo.member === null ? undefined : (name) => (
-                <button
-                  type='button'
-                  className='photo-card-member-link'
-                  onClick={() => openMember(photo.member!.id)}
-                >
-                  {name}
-                </button>
-              )}
-              vote={show_vote_button ? {
-                selected,
-                landing: dropping.has(photo.id),
-                lifting: lifting.has(photo.id),
-                // 撕胶带的整个过程里磁粒悬在半空 / 卡片在忙，不能点
-                interactive: vote_interactive && busy === undefined && !is_leaving,
-                onToggle: () => handleToggleVote(photo.id),
-              } : undefined}
-            />
-            </div>
-          </PhotoCardCell>
+          <WallPhoto
+            latest={photo}
+            layout={layout}
+            entering={entering_ids.has(String(photo.id))}
+            leaving={leaving}
+            snapshotId={gallery.snapshot_id}
+            reduce={reduce}
+            busy={busy}
+            loose={loose_id === photo.id}
+            pull={pull}
+            onClickCover={onClickCover}
+            openMember={openMember}
+            vote={show_vote_button ? {
+              selected,
+              landing: dropping.has(photo.id),
+              lifting: lifting.has(photo.id),
+              interactive: vote_interactive && !busy && !leaving,
+              onToggle: () => handleToggleVote(photo.id),
+            } : undefined}
+          />
         ),
       }
     })
@@ -429,7 +373,7 @@ export default ({
         return waterfall()
       }
     }
-  }, [entering_ids, presence.leaving, presence.list, presence.shifting, loose_id, pull, tapes, gallery.can_submission, gallery.event_start, gallery.in_event, layout, onClickCover, handleToggleVote, dropping, lifting, handleRefreshed, selected_id_list, show_vote_button, vote_interactive, openMember])
+  }, [entering_ids, presence.leaving, presence.list, presence.shifting, loose_id, pull, tapes, gallery.can_submission, gallery.event_start, gallery.in_event, gallery.snapshot_id, layout, onClickCover, handleToggleVote, dropping, lifting, handleRefreshed, selected_id_list, show_vote_button, vote_interactive, openMember])
 
   return (
     <div className="gallery" ref={root} style={{ paddingTop: gallery.can_submission ? '0px' : '42px' }}>
@@ -458,6 +402,96 @@ export default ({
         />
       ))}
     </div>
+  )
+}
+
+// Waterfall 按相片 ID 挂载。只有正在翻面的这一格保留旧正面，其他格继续实时更新。
+function WallPhoto({ latest, layout, entering, leaving, snapshotId, reduce, busy, loose, pull, onClickCover, openMember, vote }: {
+  latest: PhotoView
+  layout: GalleryLayout
+  entering: boolean
+  leaving: boolean
+  snapshotId?: number
+  reduce: boolean
+  busy?: TapeState
+  loose: boolean
+  pull: ReturnType<typeof useTape>['pull']
+  onClickCover: Props['onClickCover']
+  openMember(id: number): void
+  vote?: PhotoCardVote
+}) {
+  const { photo, phase, green, turn } = useProcessingTurn(latest, entering || !!busy, leaving, reduce)
+  const scatter = scatterFor(layout, photo)
+  const { member } = photo
+  const card: FallingCard['card'] = {
+    id: photo.id,
+    hideMember: !member,
+    name: member?.name ?? null,
+    desc: photo.desc,
+    photo: {
+      width: photo.width, height: photo.height, src: photo.src_url, thumb: photo.thumb,
+      processing_status: photo.processing_status, average_color: photo.average_color,
+      preview_url: photo.preview_url, has_hdr_optimized: photo.has_hdr_optimized,
+    },
+    avatar: member ? {
+      width: 0, height: 0, thumb: member.avatar_thumb_url, src: member.avatar_thumb_url,
+    } : null,
+  }
+  const peeling = phase === 'peel' || phase === 'replace'
+  const turning = phase === 'out' || phase === 'back' || phase === 'in'
+  const sticking = phase === 'stick'
+  // 顶排的松动胶带从翘起的姿态撕走，抹平后不再翘起。
+  const [sealed, setSealed] = useState(false)
+  if (sticking && loose && !sealed) setSealed(true)
+  const tapeState = peeling ? 'tearing' : busy?.phase ?? 'idle'
+  const showButton = !entering && !leaving && !turning && !sticking &&
+    (tapeState === 'idle' || tapeState === 'tearing' || tapeState === 'asking')
+  const cellClass = leaving ? 'photo-card-leaving'
+    : peeling ? 'photo-card-tearing'
+    : turning ? `photo-card-turn is-${phase}`
+    : sticking ? 'photo-card-resticking'
+    : entering ? 'photo-card-entering'
+    : busy ? `photo-card-${busy.phase}${busy.with_magnet ? ' with-magnet' : ''}`
+    : undefined
+
+  return (
+    <PhotoCardCell scatter={scatter} photoId={photo.id}>
+      <div className={cellClass} style={turning ? turnStyle : undefined}>
+        <PhotoCard
+          {...card}
+          developAfterMs={entering ? ENTER_TOTAL_MS : undefined}
+          snapshotId={snapshotId}
+          width={scatter.card_width}
+          tilt={{ rotate: scatter.rotate, x: scatter.offset_x }}
+          tape={{ x: scatter.tape_x, rotate: scatter.tape_rotate }}
+          tapeProcessing={green}
+          tapeLoose={showButton ? {
+            state: tapeState,
+            loose: loose && !sealed,
+            onPull: () => pull(photo, card, scatter.rotate, vote?.selected ?? false),
+          } : undefined}
+          copying={busy?.phase === 'copying'}
+          hand={sticking || (entering && phase === 'idle') || busy?.phase === 'copying' || busy?.phase === 'resticking'}
+          onClickProcessing={!busy && !leaving ? turn : undefined}
+          onClickCover={info => {
+            if (photo.src_optimized) onClickCover(info, photo.id)
+          }}
+          renderAvatar={!member ? undefined : avatar => (
+            <button type="button" className="photo-card-member-link is-avatar"
+              aria-label={`查看 ${member.name} 的名单簿`} onClick={() => openMember(member.id)}>
+              {avatar}
+            </button>
+          )}
+          renderName={!member ? undefined : name => (
+            <button type="button" className="photo-card-member-link" onClick={() => openMember(member.id)}>
+              {name}
+            </button>
+          )}
+          vote={vote}
+        />
+        {turning && <ProcessingBack counting={phase === 'back'} x={scatter.offset_x} rotate={scatter.rotate} />}
+      </div>
+    </PhotoCardCell>
   )
 }
 

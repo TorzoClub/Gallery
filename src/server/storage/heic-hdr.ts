@@ -1,10 +1,7 @@
-import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { runImageCommand as run } from '../instance/image-command'
 import type { HdrCicp } from './hdr'
-
-const COMMAND_TIMEOUT_MS = 180_000
-const MAX_BUFFER = 4 * 1024 * 1024
 
 /** Apple HDR HEIC 的 HDR alternate 是 BT.2020 PQ */
 export const HEIC_HDR_CICP: HdrCicp = {
@@ -12,20 +9,6 @@ export const HEIC_HDR_CICP: HdrCicp = {
   transfer: 16,
   matrix: 9,
   full_range: true,
-}
-
-type CommandResult = { stdout: string; stderr: string }
-
-function run(command: string, args: string[]): Promise<CommandResult> {
-  return new Promise((resolve, reject) => {
-    execFile(command, args, { timeout: COMMAND_TIMEOUT_MS, maxBuffer: MAX_BUFFER }, (error, stdout, stderr) => {
-      if (error !== null) {
-        reject(new Error(`${command} 失败：${stderr.trim() || error.message}`))
-        return
-      }
-      resolve({ stdout, stderr })
-    })
-  })
 }
 
 let tools_available: Promise<boolean> | null = null

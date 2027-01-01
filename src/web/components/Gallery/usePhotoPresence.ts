@@ -36,6 +36,7 @@ type Identified = { id: number }
 
 type Tracked<T extends Identified> = {
   enabled: boolean
+  snapshotId: number
   /** 上一次看到的真实列表（不含正在撕下去的） */
   base: readonly T[]
   entering: ReadonlySet<string>
@@ -81,6 +82,7 @@ function diff<T extends Identified>(prev: Tracked<T>, photos: readonly T[]): Tra
 
   return {
     enabled: prev.enabled,
+    snapshotId: prev.snapshotId,
     base: photos,
     // 内容没变就沿用原来的集合：投票等无关更新不会把计时器重启
     entering: sameKeys(entering, prev.entering) ? prev.entering : entering,
@@ -103,14 +105,16 @@ function sameKeys(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 /**
  * @param photos  当前真实的相片列表（顺序就是要展示的顺序）
  * @param enabled 列表是否正在显示。关着的时候不记差异；打开的那一刻只记下来，不把已有的相片当成新贴上来的
+ * @param snapshotId SSE 每次连接的首份快照换一个编号；断线期间补回来的相片和首屏一样，不补播入场
  * @returns list      要交给瀑布流的列表：真实列表 + 原位插回去的、正在撕下去的相片
  *          entering  正在贴上来的 id
  *          leaving   正在撕下去的 id
  *          shifting  瀑布流的 top 这段时间要带过渡（有相片贴上来或刚被拿掉）
  */
-export function usePhotoPresence<T extends Identified>(photos: readonly T[], enabled = true) {
+export function usePhotoPresence<T extends Identified>(photos: readonly T[], enabled = true, snapshotId = 0) {
   const [tracked, setTracked] = useState<Tracked<T>>(() => ({
     enabled,
+    snapshotId,
     base: photos,
     entering: NO_IDS,
     leaving: new Map(),
@@ -119,8 +123,8 @@ export function usePhotoPresence<T extends Identified>(photos: readonly T[], ena
 
   // 在渲染里同步算出差异（而不是放进 effect）：新相片第一次交给瀑布流时就已经标成“贴上来”，才会插到最矮那列的顶部
   let current = tracked
-  if (enabled !== tracked.enabled) {
-    current = { enabled, base: photos, entering: NO_IDS, leaving: new Map() }
+  if (enabled !== tracked.enabled || snapshotId !== tracked.snapshotId) {
+    current = { enabled, snapshotId, base: photos, entering: NO_IDS, leaving: new Map() }
     setTracked(current)
   } else if (enabled && photos !== tracked.base) {
     current = prefersReducedMotion()

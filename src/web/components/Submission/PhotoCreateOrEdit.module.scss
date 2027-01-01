@@ -54,6 +54,18 @@
   height: 100%;
 }
 
+.MiniPreview {
+  filter: blur(8px) saturate(70%) contrast(90%);
+  opacity: 0.75;
+}
+
+.Preparing {
+  position: absolute;
+  font-size: 15px;
+  color: white;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.7);
+}
+
 /* 横长图竖着放，与 PhotoCard 的 .cover-sideways 相同：宽高在行内样式里对调，居中后顺时针转 90° */
 .CoverImageSideways {
   position: absolute;

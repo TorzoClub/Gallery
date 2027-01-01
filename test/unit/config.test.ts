@@ -23,6 +23,15 @@ const base_env = {
 }
 
 describe('env config', () => {
+  it('disables submission delays by default and validates timer values', () => {
+    expect(loadEnvConfig(base_env).submission_stage_delay_ms).toBe(0)
+    const parse = (value: string) => loadEnvConfig({ ...base_env, SUBMISSION_STAGE_DELAY_MS: value })
+    expect(parse('30000').submission_stage_delay_ms).toBe(30_000)
+    for (const invalid of ['-1', '0.5', '30s', '2147483648']) {
+      expect(() => parse(invalid)).toThrow(/SUBMISSION_STAGE_DELAY_MS/)
+    }
+  })
+
   it('normalizes paths and CORS', () => {
     const config = loadEnvConfig(base_env)
     expect(config.api_base_path).toBe('/torzo-gallery-server')

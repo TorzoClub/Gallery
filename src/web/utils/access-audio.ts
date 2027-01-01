@@ -1,5 +1,5 @@
 /**
- * 门禁机（后台登录 AccessPanel）的声音：按键“哔”、开锁成功、拒绝。
+ * 门禁和投稿机的声音。共用用户按键时解锁的上下文，进纸完成后也能播放开锁成功音。
  * 全部用振荡器实时合成，像小喇叭孔里出来的蜂鸣器声；AudioContext 不可用时静默降级。
  */
 
@@ -75,6 +75,28 @@ function play(render: (context: AudioContext, now: number) => void): void {
     return
   }
   run()
+}
+
+/** 进纸每走 3% 响一拍「滴滴、答答」。停纸就静音，掉帧不补播，末尾给成功音留白。 */
+export function createFeedTicker() {
+  let last = -1
+  return (position: number) => {
+    const step = Math.floor(position / 3)
+    if (step <= last) return
+    last = step
+    if (position >= 99) return
+    const high = step % 4 < 2
+    play((context, now) => {
+      if (last !== step) return
+      beep(context, context.destination, {
+        at: now,
+        frequency: high ? 1480 : 988,
+        duration: high ? 0.032 : 0.018,
+        volume: step % 2 === 0 ? 0.023 : 0.016,
+        cutoff: 2600,
+      })
+    })
+  }
 }
 
 /** 按键：一声 1760Hz、45ms 的短“哔”，每个键都一样高，像真的门禁键盘 */

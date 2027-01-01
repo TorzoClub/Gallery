@@ -45,8 +45,8 @@ async function loadImage(src: string): Promise<ImageLoadResult> {
 
 export function useQueueload(loadsrc: string | undefined, need_base64_url: boolean = false) {
   const id = useId()
-  const res = useSWR(`${id}-${loadsrc}-${need_base64_url}`, async () => {
-    const { blob, blobUrl } = await loadImage(loadsrc || '')
+  const res = useSWR(loadsrc ? `${id}-${loadsrc}-${need_base64_url}` : null, async () => {
+    const { blob, blobUrl } = await loadImage(loadsrc!)
     return need_base64_url ? await blobToBase64(blob) : blobUrl
   }, __swr_cfg)
 

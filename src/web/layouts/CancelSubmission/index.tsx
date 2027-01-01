@@ -17,6 +17,18 @@ export type CancelSubmissionRouteState = {
   test?: boolean
 }
 
+// 刚受理就撤稿时还没有 thumb；撤稿也会删除服务器上的预览，直接给 Safari 本地相纸纹理。
+function paperTexture(photo: PhotoView): string {
+  if (photo.thumb_url) {
+    return photo.thumb_url
+  }
+  const color = photo.average_color && /^#[0-9a-f]{6}$/i.test(photo.average_color)
+    ? photo.average_color : '#e3dfd6'
+  const height = Math.round(320 * photo.height / photo.width)
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="${height}"><rect width="100%" height="100%" fill="${color}"/></svg>`
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`
+}
+
 export default function CancelSubmissionApp({ thisIsDisplay }: { thisIsDisplay: boolean }) {
   const location = useLocation()
   const navigate = useNavigate()
@@ -96,7 +108,7 @@ export default function CancelSubmissionApp({ thisIsDisplay }: { thisIsDisplay: 
             Safari 例外：碎纸机直接拿已解码的 <img> 当纹理，才不会碎出白纸条。
           */}
           {photo && (paper_is_image
-            ? <img src={photo.thumb_url} alt="" />
+            ? <img src={paperTexture(photo)} alt="" />
             : <SubmittedPhotoCard photo={photo} />
           )}
         </PaperShredder>

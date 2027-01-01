@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react'
 import './Tape.scss'
 
-import { HDR_TAPE_MATRIX, hdrTapeWords } from './hdr'
+import { tapePattern, tapeWords } from './hdr'
 import { PHOTO_CARD_TAPE_HEIGHT, photoCardTapeWidth } from './scatter'
 
 /**
@@ -18,12 +18,13 @@ export type TapeLoose = {
 }
 
 type PhotoCardTapeProps = {
-  /** 卡片宽度；用来推导胶带内容区宽度和 HDR 字位置 */
+  /** 卡片宽度；用来推导胶带内容区宽度和字的位置 */
   width: number
   /** 纸胶带的 translateX 百分比和倾角（度）；false 表示不贴纸胶带 */
   tape?: { x: number; rotate: number } | false
   /** 有 HDR optimized 且屏幕支持 HDR：纸胶带换成淡蓝的 HDR 斜向字样 */
   hdr?: boolean
+  processing?: boolean
   /** 纸胶带松动了：一端翘起，可以点；点下去就是撕下来 */
   loose?: TapeLoose
   /** 正在贴纸胶带：放一只 🤚 抹胶带，动画时间由外层 class 决定，见 Gallery 的 .photo-card-hand */
@@ -31,40 +32,39 @@ type PhotoCardTapeProps = {
 }
 
 /**
- * 胶带上的 HDR 纹样：按胶带尺寸算好每个字的位置，只渲染和胶带相交的字。
+ * 胶带上的 HDR / PROCESSING 纹样：按胶带尺寸算好每个字的位置，只渲染和胶带相交的字。
  * 每个字绝对定位、各自旋转；完全在胶带外的不进 DOM。
  */
-function HdrTapeLabel({ width, height }: { width: number; height: number }) {
-  const words = hdrTapeWords(width, height)
-  const hdr_style = {
-    '--hdr-word-w': `${HDR_TAPE_MATRIX.word_width}px`,
-    '--hdr-word-h': `${HDR_TAPE_MATRIX.word_height}px`,
-    '--hdr-rotate': `${HDR_TAPE_MATRIX.rotate}deg`,
+function TapeLabel({ width, matrix }: { width: number; matrix: NonNullable<ReturnType<typeof tapePattern>> }) {
+  const words = tapeWords(photoCardTapeWidth(width), PHOTO_CARD_TAPE_HEIGHT, matrix)
+  const style = {
+    '--tape-word-w': `${matrix.word_width}px`,
+    '--tape-word-h': `${matrix.word_height}px`,
+    '--tape-rotate': `${matrix.rotate}deg`,
   } as CSSProperties
   return (
-    <span className="photo-card-tape-hdr" aria-hidden style={hdr_style}>
+    <span className="photo-card-tape-pattern" aria-hidden style={style}>
       {words.map(word => (
         <span
           key={word.key}
-          className="photo-card-tape-hdr-word"
+          className="photo-card-tape-word"
           style={{
-            left: `${word.x - HDR_TAPE_MATRIX.word_width / 2}px`,
-            top: `${word.y - HDR_TAPE_MATRIX.word_height / 2}px`,
+            left: `${word.x - matrix.word_width / 2}px`,
+            top: `${word.y - matrix.word_height / 2}px`,
           }}
         >
-          HDR
+          {matrix.label}
         </span>
       ))}
     </span>
   )
 }
 
-function LooseTape({ loose, hdr, hdrLabel, style }: { loose: TapeLoose; hdr: boolean; hdrLabel: ReactNode; style: CSSProperties }) {
+function LooseTape({ loose, className, label, style }: { loose: TapeLoose; className: string; label: ReactNode; style: CSSProperties }) {
   const class_name = [
-    'photo-card-tape',
+    className,
     'is-button',
     loose.loose ? 'is-loose' : '',
-    hdr ? 'is-hdr' : '',
   ].filter(Boolean).join(' ')
   return (
     <button
@@ -82,16 +82,16 @@ function LooseTape({ loose, hdr, hdrLabel, style }: { loose: TapeLoose; hdr: boo
         }
       }}
     >
-      {hdrLabel}
+      {label}
     </button>
   )
 }
 
 /**
- * PhotoCard 顶边的那截纸胶带：普通胶带、松动可撕按钮、HDR 字样和 🤚 抹胶带都在这里。
+ * PhotoCard 顶边的那截纸胶带：普通胶带、松动可撕按钮、纹样和 🤚 抹胶带都在这里。
  * 样式和它配套放在 Tape.scss；PhotoCardPaper 只负责相纸外壳。
  */
-export default function PhotoCardTape({ width, tape, hdr = false, loose, hand = false }: PhotoCardTapeProps) {
+export default function PhotoCardTape({ width, tape, hdr = false, processing = false, loose, hand = false }: PhotoCardTapeProps) {
   if (tape === false) {
     return null
   }
@@ -100,21 +100,19 @@ export default function PhotoCardTape({ width, tape, hdr = false, loose, hand = 
     '--tape-x': `${tape?.x ?? -50}%`,
     '--tape-r': `${tape?.rotate ?? -3}deg`,
   } as CSSProperties
-  const tape_class = hdr ? 'photo-card-tape is-hdr' : 'photo-card-tape'
-  // 胶带内容区宽度由卡片宽度决定；HdrTapeLabel 用同一个值算每个字的位置
-  const hdr_label = hdr
-    ? <HdrTapeLabel width={photoCardTapeWidth(width)} height={PHOTO_CARD_TAPE_HEIGHT} />
-    : null
+  const pattern = tapePattern(processing, hdr)
+  const tape_class = pattern ? `photo-card-tape is-${pattern.label.toLowerCase()}` : 'photo-card-tape'
+  const label = pattern && <TapeLabel width={width} matrix={pattern} />
 
   return (
     <>
       {loose === undefined
         ? (
           <span className={tape_class} aria-hidden style={tape_style}>
-            {hdr_label}
+            {label}
           </span>
         )
-        : <LooseTape loose={loose} hdr={hdr} hdrLabel={hdr_label} style={tape_style} />
+        : <LooseTape loose={loose} className={tape_class} label={label} style={tape_style} />
       }
       {hand && (
         <span className="photo-card-hand" aria-hidden style={tape_style}>

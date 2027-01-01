@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   createTestContext,
@@ -16,6 +17,34 @@ afterEach(async () => {
 })
 
 describe('public QQ masking', () => {
+  it.each(['acceptSubmission', 'submitPhoto'])('masks %s, edits and withdrawal responses', async action => {
+    const qq_num = 70002
+    await ctx.createMember({ qq_num })
+    const gallery = await ctx.createGallery()
+    const { temp_id } = await ctx.uploadImage()
+    const submitted = await ctx.mutate(action, {
+      gallery_id: gallery.id, qq_num, temp_id, desc: 'before',
+      ...(action === 'acceptSubmission' ? { request_id: randomUUID() } : {}),
+    })
+    expect(submitted.status).toBe(200)
+    expect(submitted.body.data.member).toEqual(action === 'acceptSubmission'
+      ? null : expect.objectContaining({ qq_num: null }))
+    expect((await ctx.adminPool()).galleries[0]?.photos[0]?.member?.qq_num).toBe(qq_num)
+
+    const author = { photo_id: submitted.body.data.id, qq_num }
+    const edited = await ctx.mutate('updateSubmission', { ...author, desc: 'after' })
+    const withdrawn = await ctx.mutate('cancelSubmission', author)
+    for (const response of [edited, withdrawn]) {
+      expect(response.status).toBe(200)
+      expect(response.body.data.member.qq_num).toBeNull()
+    }
+    for (const response of [submitted, edited, withdrawn]) {
+      expect(response.body.data).not.toHaveProperty('processing_failures')
+      expect(response.body.data).not.toHaveProperty('submission_key')
+      expect(response.body.data).not.toHaveProperty('submission_fingerprint')
+    }
+  })
+
   it('hides qq_num from every public DTO while keeping it in admin DTOs', async () => {
     const qq_num = 70001
     const member = await ctx.createMember({ qq_num, name: 'Public member' })

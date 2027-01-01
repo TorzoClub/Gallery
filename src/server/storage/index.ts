@@ -94,6 +94,12 @@ export type CreateStorageOptions = {
   logger?: Logger
 }
 
+// 单相册写入可能在 rename 成功后才报错。只有整个目标快照一致才可确认已提交。
+export async function matchesStoredGallery(paths: StoragePaths, gallery: Gallery): Promise<boolean> {
+  const saved = await readJsonFile(path.join(paths.galleries, `${gallery.id}.json`))
+  return JSON.stringify(saved) === JSON.stringify(toGalleryJson(gallery))
+}
+
 export function makePaths(storage_path: string): StoragePaths {
   const root = path.resolve(storage_path)
   const images = path.join(root, 'stored-images')

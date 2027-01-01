@@ -1,3 +1,4 @@
+import { publicPhotoProcessing } from '../../shared/photo-processing'
 import {
   galleryInEvent,
   galleryPhotosSorted,
@@ -39,7 +40,7 @@ function photoBase(photo: Photo): ClientPhotoBase {
     format: photo.format,
     width: photo.width,
     height: photo.height,
-    has_hdr_optimized: photo.has_hdr_optimized,
+    ...publicPhotoProcessing(photo),
     created_at: photo.created_at.toISOString(),
     updated_at: photo.updated_at.toISOString(),
   }

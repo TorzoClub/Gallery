@@ -35,14 +35,15 @@ export default function ExplorePage() {
   const member_view = useMemberView(qq_num)
 
   const pool = pool_state.status === 'ready' ? pool_state.pool : null
+  const snapshot_id = pool_state.status === 'ready' ? pool_state.snapshot_id : undefined
   const active_client = useMemo(() => pool === null ? null : activeGallery(pool), [pool])
   const past_clients = useMemo(() => pool === null ? [] : normalGalleries(pool), [pool])
 
   const gallery_views = useMemo(() => (
     pool === null
       ? []
-      : toGalleryViews(pool, member_view.view)
-  ), [member_view.view, pool])
+      : toGalleryViews(pool, member_view.view).map(view => ({ ...view, snapshot_id }))
+  ), [member_view.view, pool, snapshot_id])
 
   const active = useMemo<GalleryView | null>(() => {
     if (active_client === null) {
@@ -180,7 +181,7 @@ export default function ExplorePage() {
   const handleClickCover = useCallback((gallery: GalleryView) => (
     (click_info: CoverClickEvent, photo_id: number) => {
       const photo = gallery.photos.find(item => item.id === photo_id)
-      if (photo === undefined) {
+      if (!photo?.src_optimized) {
         return
       }
       setDetail(prepareDetail({

@@ -1,7 +1,7 @@
-import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import sharp from 'sharp'
+import { runImageCommand as run } from '../instance/image-command'
 import {
   photoOptimizedSize,
   normalizedSize,
@@ -25,23 +25,6 @@ export type HdrCicp = {
 export type HdrSource = {
   kind: 'avif-cicp' | 'png-cicp' | 'jpeg-gain-map' | 'avif-gain-map' | 'heic-gain-map'
   cicp: HdrCicp
-}
-
-type CommandResult = { stdout: string; stderr: string }
-
-const COMMAND_TIMEOUT_MS = 180_000
-const MAX_BUFFER = 4 * 1024 * 1024
-
-function run(command: string, args: string[]): Promise<CommandResult> {
-  return new Promise((resolve, reject) => {
-    execFile(command, args, { timeout: COMMAND_TIMEOUT_MS, maxBuffer: MAX_BUFFER }, (error, stdout, stderr) => {
-      if (error !== null) {
-        reject(new Error(`${command} 失败：${stderr.trim() || error.message}`))
-        return
-      }
-      resolve({ stdout, stderr })
-    })
-  })
 }
 
 let tools_available: Promise<boolean> | null = null
@@ -154,9 +137,9 @@ async function makeGainMapHdr(
   const output_path = path.join(temp_dir, `gainmap-${Date.now()}-${Math.random().toString(16).slice(2)}.avif`)
   try {
     if (format === 'jpg') {
-      await run('avifgainmaputil', ['convert', '--swap-base', '--ignore-profile', source_path, output_path])
+      await run('avifgainmaputil', ['convert', '--jobs', '1', '--swap-base', '--ignore-profile', source_path, output_path])
     } else {
-      await run('avifgainmaputil', ['swapbase', source_path, output_path, '--ignore-profile'])
+      await run('avifgainmaputil', ['swapbase', source_path, output_path, '--ignore-profile', '--jobs', '1'])
     }
     const cicp = await readAvifCicp(output_path)
     if (!isHdrCicp(cicp)) {
@@ -181,6 +164,20 @@ export async function detectHdrSource(
   format: ImageFormat,
   temp_dir: string,
 ): Promise<HdrSource | null> {
+  const source = await prepareHdrSource(source_path, format, temp_dir)
+  if (source === null) return null
+  if (source.gain_path) await fs.rm(source.gain_path, { force: true })
+  return { kind: source.kind, cicp: source.cicp }
+}
+
+// 独立探测用完即删；生成时由 work_dir 持有同一份 HDR base 直到解码结束。
+type PreparedHdrSource = HdrSource & { gain_path?: string }
+
+async function prepareHdrSource(
+  source_path: string,
+  format: ImageFormat,
+  temp_dir: string,
+): Promise<PreparedHdrSource | null> {
   if (format === 'heic') {
     return (await isHeicHdrSource(source_path))
       ? { kind: 'heic-gain-map', cicp: HEIC_HDR_CICP }
@@ -188,18 +185,15 @@ export async function detectHdrSource(
   }
 
   const metadata = await sharp(source_path).metadata()
-  const has_gain_map = metadata.gainMap !== undefined
-
   if (format === 'png') {
     const buffer = await fs.readFile(source_path)
     const cicp = parsePngCicp(buffer)
     return isHdrCicp(cicp) ? { kind: 'png-cicp', cicp } : null
   }
 
-  if (format === 'jpg' && has_gain_map) {
+  if (format === 'jpg' && metadata.gainMap !== undefined) {
     const hdr = await makeGainMapHdr(source_path, format, temp_dir)
-    await fs.rm(hdr.path, { force: true })
-    return { kind: 'jpeg-gain-map', cicp: hdr.cicp }
+    return { kind: 'jpeg-gain-map', cicp: hdr.cicp, gain_path: hdr.path }
   }
 
   if (format !== 'avif') {
@@ -210,40 +204,27 @@ export async function detectHdrSource(
   const info = await readAvifInfo(source_path)
   if (info.gain_map) {
     const hdr = await makeGainMapHdr(source_path, format, temp_dir)
-    await fs.rm(hdr.path, { force: true })
-    return { kind: 'avif-gain-map', cicp: hdr.cicp }
+    return { kind: 'avif-gain-map', cicp: hdr.cicp, gain_path: hdr.path }
   }
   return isHdrCicp(info.cicp) ? { kind: 'avif-cicp', cicp: info.cicp } : null
 }
 
 async function decodeHdrToPng(
   source_path: string,
-  format: ImageFormat,
-  kind: HdrSource['kind'],
+  source: PreparedHdrSource,
   temp_dir: string,
 ): Promise<string> {
-  if (format === 'png') {
+  if (source.kind === 'png-cicp') {
     return source_path
   }
 
   const output_path = path.join(temp_dir, `hdr-${Date.now()}-${Math.random().toString(16).slice(2)}.png`)
-  if (kind === 'heic-gain-map') {
+  if (source.kind === 'heic-gain-map') {
     await writeHeicHdrPng({ source_path, output_path, temp_dir })
-    return output_path
+  } else {
+    await run('avifdec', ['--jobs', '1', '--depth', '16', '--sato', source.gain_path ?? source_path, output_path])
   }
-
-  let hdr_avif = source_path
-  if (kind === 'jpeg-gain-map' || kind === 'avif-gain-map') {
-    hdr_avif = (await makeGainMapHdr(source_path, format, temp_dir)).path
-  }
-  try {
-    await run('avifdec', ['--depth', '16', '--sato', hdr_avif, output_path])
-    return output_path
-  } finally {
-    if (hdr_avif !== source_path) {
-      await fs.rm(hdr_avif, { force: true })
-    }
-  }
+  return output_path
 }
 
 async function resizeHdrPng(input_path: string, output_path: string, source: ImageSize, max_dimension: number): Promise<void> {
@@ -271,16 +252,13 @@ export async function writeHdrOptimizedImage(options: {
   effort: number
   max_dimension: number
 }): Promise<boolean> {
-  const source = await detectHdrSource(options.source_path, options.format, options.temp_dir)
-  if (source === null) {
-    return false
-  }
-
   const work_dir = await fs.mkdtemp(path.join(options.temp_dir, 'hdr-work-'))
   const staging = path.join(work_dir, 'resized.png')
   const encoded = path.join(work_dir, 'encoded.avif')
   try {
-    const png = await decodeHdrToPng(options.source_path, options.format, source.kind, work_dir)
+    const source = await prepareHdrSource(options.source_path, options.format, work_dir)
+    if (source === null) return false
+    const png = await decodeHdrToPng(options.source_path, source, work_dir)
     const metadata = await sharp(png).metadata()
     await resizeHdrPng(png, staging, normalizedSize(metadata), options.max_dimension)
 
@@ -292,7 +270,7 @@ export async function writeHdrOptimizedImage(options: {
       '--ignore-icc',
       '--ignore-exif',
       '--ignore-xmp',
-      '--jobs', 'all',
+      '--jobs', '1',
       '-q', String(options.quality),
       '--speed', String(speed),
       staging,

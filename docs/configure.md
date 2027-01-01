@@ -27,6 +27,7 @@ pnpm dev
 - Hono 在 Node HTTP Server 最前面处理 API。
 - development 下非 API 请求进入同进程的 Vite middleware；production 下进入 Hono 的 `dist/client` 静态服务。
 - 公开页 `/explore`（`/` 重定向），About 页 `/behind`，取消投稿覆盖层 `/explore/cancelSubmission`（旧 `/cancelSubmission`、`/removingSubmission` 会重定向到这里），后台入口 `/admin`。
+- 公开投稿响应由服务端统一隐藏 QQ，不需要在反向代理中设置脱敏规则。后台成员信息仍需管理员登录后读取。
 - 单体 SPA 服务要求 `API_BASE_PATH=/`；`VITE_BASE_PATH` 也按根路径部署。
 - 不再有独立的 Vite 3000 端口或 proxy。
 
@@ -50,6 +51,7 @@ CORS_ORIGINS=http://10.0.0.5:3000
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `APP_ENV` | `development` | `development` / `test` / `production` |
+| `SUBMISSION_STAGE_DELAY_MS` | `0` | 新投稿显影演示，每个实际执行的转换阶段额外等待的毫秒数。`0` 关闭，生产环境建议保持关闭。 |
 | `HTTP_PORT` | `7001` | 唯一 HTTP 端口（development/production 共用） |
 | `HTTP_HOSTNAME` | `0.0.0.0` | 监听地址，不是公网域名；兼容旧 `HTTP_HOST` |
 | `STORAGE_PATH` | 必填 | JSON 和图片 storage 目录 |
@@ -68,6 +70,7 @@ CORS_ORIGINS=http://10.0.0.5:3000
 ### 监听地址与公开 URL
 
 - `HTTP_HOSTNAME` 是服务器绑定地址，不是域名，也不是 `Host` 校验：`0.0.0.0` 监听所有网卡，`127.0.0.1` 仅本机，`10.0.0.5` 仅该网卡。浏览器不能直接访问 `0.0.0.0`。
+- 演示显影：在 `.env.development` 设 `SUBMISSION_STAGE_DELAY_MS=30000`，重启 `pnpm dev` 或重新执行 `docker compose -f compose.dev.yaml up`。受理和「大感谢」不等待；缩略图完成后等 30 秒再显示，SDR 和 HDR 检测/转换各再等 30 秒才开放大图。跳过的阶段不等待，实际耗时还要加上排队和转换时间。等待不占用转换队列，不影响编辑、头像、后台重建或历史补色。
 - `HTTP_PORT` 是唯一 HTTP 端口。development 和 production 都使用它；Vite 不再单独监听端口。
 - `PUBLIC_BASE_URL` 是浏览器实际访问的 origin，用于生成图片绝对 URL；它不控制监听。远程访问时若仍写 `http://localhost:<port>`，图片会指向访问者自己的机器。
 - 三者示例：监听 `0.0.0.0:3000`，并通过 `http://10.0.0.5:3000` 访问时，应设置 `HTTP_HOSTNAME=0.0.0.0`、`HTTP_PORT=3000`、`PUBLIC_BASE_URL=http://10.0.0.5:3000`。
@@ -135,12 +138,14 @@ sharp 输出 AVIF 时每条边最多 16384px（`AVIF_MAX_DIMENSION`），超过�
 <STORAGE_PATH>/stored-images/
 ├── source/       # 原图原始字节：photo-...-<crc>.<format> / avatar-<member-id>-<crc>.<format>
 ├── optimized/    # photo-...-<crc>-sdr.avif；HDR source 另有 -hdr.avif
-├── thumb/        # photo-...-<crc>.avif；头像 avatar-<member-id>-<crc>.avif，SDR AVIF
+├── thumb/        # 相片和头像的 SDR AVIF；另有微型预览 preview-….png
 └── temp/         # <uuidv7>.<format>
 ```
 
 - `temp_id` 是 UUIDv7，响应中不带扩展名。
 - 上传流在 `createUploadHandler` 里边读边算 CRC32，并在超过 `max_upload_bytes` 时中止。
+- 新投稿将临时文件硬链接到 `source/`，再删除临时文件名。`temp/` 和 `source/` 必须在同一支持硬链接的文件系统上，建议整体挂载 storage。
+- `<STORAGE_PATH>/pending-receipts/` 暂存受理标记。重启时先核对相册 JSON，只清理有标记且未被引用的原图和对应预览，不要单独清空此目录。
 - 创建相片/头像后临时文件立即删除。
 - image pipeline 每 24 小时清理超过 24 小时的 UUIDv7 临时文件。
 - API 进程关闭时会停止清理定时器。
@@ -150,7 +155,7 @@ sharp 输出 AVIF 时每条边最多 16384px（`AVIF_MAX_DIMENSION`），超过�
 | 命令 | 作用 |
 |---|---|
 | `docker compose -f compose.dev.yaml up --build` | 推荐的 Docker 开发环境，包含 HDR 工具 |
-| `pnpm dev` | 单进程、单端口的后端优先开发模式（Vite middleware）；宿主机需要自行提供 libavif 才能生成 HDR |
+| `pnpm dev` | 单端口的后端优先开发模式（Vite middleware）；宿主机需要自行提供 libavif 才能生成 HDR |
 | `pnpm storage:init` | 初始化 storage 目录和空数据 |
 | `pnpm update-storage` | 将旧 storage schema 升级到当前版本 |
 | `pnpm typecheck` | client + server TypeScript 检查 |
@@ -209,7 +214,7 @@ docker compose run --rm api node dist/server/cli/init-storage.js --storage-path 
 
 ### Storage schema 更新
 
-当前 storage schema 为 v2。新初始化的 storage 直接使用 v2。
+当前 storage schema 为 v2。旧 v2 相片没有 `processing_status` 时按 `READY` 读取，缺色用暖灰占位，不需要全量重建。旧版的严格校验不接受新增字段，即使同为 v2，回滚也要用兼容数据，见 [部署说明](deploy.md#9-回滚)。
 
 从旧 storage 升级前先备份整个 storage 目录，然后在服务停止、storage lock 未被占用时执行：
 
@@ -237,7 +242,7 @@ v1 storage 不能直接启动；服务会提示运行 `pnpm update-storage`。v3
 
 ## 构建与缓存
 
-构建产物：
+主要构建产物（部署时保留完整 `dist/server`，包括图片转换子进程入口）：
 
 ```text
 dist/
@@ -246,6 +251,7 @@ dist/
 │   └── assets/<name>-<hash>.js|css|png...
 └── server/
     ├── index.js
+    ├── image-worker.js
     ├── cli/init-storage.js
     └── cli/update-storage.js
 ```
@@ -264,7 +270,7 @@ dist/
 
 HDR source 额外生成 10-bit HDR optimized，CICP 来自 PQ/HLG 或 gain map；thumb 始终是 SDR。已有相片需要执行一次“重新生成图片”才会生成 HDR。实现、限制和失败策略见 [images.md#hdr](images.md#hdr)。
 
-派生图 URL 带 `?v=<instance_hash>`；`instance_hash` 是当前 instance_config 与图片派生常量（`AVIF_MAX_DIMENSION`、`MIN_DERIVED_SHORT_EDGE`）的 CRC32。修改 instance 配置或这些常量后，API 返回新的版本 URL，避免 immutable 缓存命中旧图。旧命名的相片变体会在“重新生成图片”时清理。
+AVIF 派生图 URL 带 `?v=<instance_hash>`；`instance_hash` 是当前 instance_config 与图片派生常量（`AVIF_MAX_DIMENSION`、`MIN_DERIVED_SHORT_EDGE`）的 CRC32。修改 instance 配置或这些常量后，API 返回新的版本 URL，避免 immutable 缓存命中旧图。微型预览 `/images/thumb/preview-….png` 按内容版本强缓存。旧命名的相片变体会在“重新生成图片”时清理。
 
 production 下 Hono 的静态服务顺序（development 的非 API 请求先由 Vite middleware 处理）：
 
@@ -290,10 +296,10 @@ pnpm start
 - `API_BASE_PATH=/`
 - `VITE_BASE_PATH=/`
 - `PUBLIC_BASE_URL` 是浏览器可访问的站点 origin
-- 同一 storage 只运行一个 API 进程
+- 同一 storage 只运行一个 API 主进程；转换子进程只写临时产物，主进程发布正式文件并写 JSON
 - 反向代理直接转发到 Hono，不需要单独的静态服务器
 - SSE `/events/pool` 和 `/admin/events/pool` 必须关闭响应 buffering；nginx 使用 `proxy_buffering off`，并将 `proxy_read_timeout` 设为大于 15 秒心跳间隔
-- 图片上传、投稿、后台图片重建是长请求；前端等待上限为 360 秒，nginx 需要把 `/mutate/*`、`/admin/mutate/*` 的 `proxy_read_timeout` 和 `proxy_send_timeout` 配到至少 360 秒
+- `/upload-image` 用 XHR，不设客户端超时；普通 dispatch 请求的客户端超时为 360 秒。`acceptSubmission` 不等编码，旧 `submitPhoto`、换图和后台重建仍同步等待。nginx 对上传与 mutation 的 `proxy_read_timeout`、`proxy_send_timeout` 建议至少 360 秒
 - SSE 连接不参与普通静态资源缓存
 
 Docker：

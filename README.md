@@ -2,6 +2,8 @@
 
 同装相册是一个面向活动照片征集、展示和投票的相册站点。公开页用于浏览相册、投稿和投票；后台用于管理相册、相片、成员、投票和运行期配置。
 
+`/explore` 新投稿在原图和相片记录都落盘后就显示“大感谢”。相片先上墙，再通过 SSE 原位更新缩略图和大图；关掉页面也会继续处理。只上传到临时目录还不算投稿。
+
 当前是**单体 SPA + dispatch API**：同一个 Node HTTP Server 监听唯一端口，Hono 在后端最前面处理 API；development 的非 API 请求进入同进程 Vite middleware，production 由 Hono 提供 `dist/client`。旧 `server/`、`web/` 已从当前分支移除，归档在 [`legacy-v3`](https://github.com/TorzoClub/Gallery/tree/legacy-v3) 分支，只作历史参考，不参与当前构建。
 
 ## 快速开始
@@ -30,7 +32,9 @@ pnpm dev
 
 首次启动 storage、环境变量和代理配置见 [docs/configure.md](docs/configure.md)。
 
-已有 v1 storage 时，先备份 storage，再运行 `pnpm update-storage`；v1 不能直接启动。头像文件名在 v2 中使用 member id，不再包含 QQ。
+想看清新投稿的显影过程，可在 `.env.development` 设置 `SUBMISSION_STAGE_DELAY_MS=30000` 并重启开发服务。缩略图、SDR、HDR 每个实际执行的阶段额外等 30 秒，不延迟受理。设为 `0` 或删除该项即可关闭。
+
+已有 v1 storage 时，先备份 storage，再运行 `pnpm update-storage`；v1 不能直接启动。头像文件名在 v2 中使用 member id，不再包含 QQ。旧 v2 相片缺少处理状态时按 `READY` 读取；升级前仍要备份，旧版严格校验会拒绝新增字段，回滚见 [部署说明](docs/deploy.md#9-回滚)。
 
 ## 生产运行
 

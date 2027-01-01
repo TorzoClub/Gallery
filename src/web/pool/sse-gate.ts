@@ -1,4 +1,4 @@
-import type { ClientMembersEvent, ClientPhotosEvent } from '../../shared/client-pool'
+import type { ClientGalleryPhotos, ClientMembersEvent, ClientPhotoBase, ClientPhotosEvent } from '../../shared/client-pool'
 
 export type PublicPoolSseUpdate =
   | { type: 'photos'; update: ClientPhotosEvent }
@@ -60,4 +60,57 @@ export function createPublicPoolSseGate(): PublicPoolSseGate {
       return true
     },
   }
+}
+
+/**
+ * 新投稿不阻塞成员、其他相册和已上墙照片。公开快照没有作者和 request_id；
+ * 在响应返回前，只暂存与上传文件 CRC 相符的新照片。响应一到即以正式 ID 为准，
+ * 同文件的其他投稿也立即放行。始终从原始最新快照筛选，避免释放时复活已撤回的稿件。
+ */
+export function createSubmissionPhotoGate(publish: (event: ClientPhotosEvent) => void) {
+  const holds = new Set<(gallery_id: number, photo: ClientPhotoBase) => boolean>()
+  let latest: ClientPhotosEvent | null = null
+
+  function receive(event: ClientPhotosEvent) {
+    if (holds.size === 0) {
+      latest = null
+      publish(event)
+      return
+    }
+    latest = event
+    const galleries = event.galleries.map(gallery => {
+      const photos = gallery.photos.filter(photo => {
+        for (const hold of holds) {
+          if (hold(gallery.id, photo)) return false
+        }
+        return true
+      })
+      return photos.length === gallery.photos.length ? gallery : { ...gallery, photos } as ClientGalleryPhotos
+    })
+    publish({ galleries })
+  }
+
+  function begin(gallery_id: number, crc32: number, visible_ids: ReadonlySet<number>) {
+    const crc = (crc32 >>> 0).toString(16).padStart(8, '0')
+    let accepted_id: number | null = null
+    function hold(id: number, photo: ClientPhotoBase) {
+      if (id !== gallery_id || visible_ids.has(photo.id)) return false
+      return accepted_id === null
+        ? photo.src === `photo-${gallery_id}-${photo.id}-${crc}.${photo.format}`
+        : photo.id === accepted_id
+    }
+    holds.add(hold)
+    return {
+      accept(photo_id: number) {
+        if (!holds.has(hold) || accepted_id !== null) return
+        accepted_id = photo_id
+        if (latest !== null) receive(latest)
+      },
+      release() {
+        if (holds.delete(hold) && latest !== null) receive(latest)
+      },
+    }
+  }
+
+  return { receive, begin }
 }

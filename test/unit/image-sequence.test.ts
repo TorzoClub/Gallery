@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createImageTimer } from '../../src/server/instance/image-process'
 import { CreateImageSequence } from '../../src/server/instance/image-sequence'
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -10,6 +11,76 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 describe('image processing sequence', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('keeps FIFO within priorities, holds background work until the last lease expires, and admits P0', async () => {
+    vi.useFakeTimers()
+    const sequence = CreateImageSequence()
+    const events: string[] = []
+    sequence.intent('member', false)
+    const log = (label: string, priority?: number) => sequence(async () => events.push(label), priority)
+    const jobs = [log('legacy'), log('hdr', 2), log('sdr1', 1), log('sdr2', 1)]
+    await log('thumb', 0)
+    await vi.advanceTimersByTimeAsync(20_000)
+    sequence.intent('member', false)
+    sequence.intent('other', false)
+    sequence.intent('other', true)
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(events).toEqual(['thumb'])
+    await vi.advanceTimersByTimeAsync(1)
+    await Promise.all(jobs)
+    expect(events).toEqual(['thumb', 'sdr1', 'sdr2', 'hdr', 'legacy'])
+    await sequence.close()
+  })
+
+  it('limits a continuous hold to five minutes even with overlapping renewals', async () => {
+    vi.useFakeTimers()
+    const sequence = CreateImageSequence()
+    sequence.intent('first', false)
+    const task = vi.fn(async () => 'done')
+    const work = sequence(task)
+    for (let i = 1; i <= 15; i++) {
+      expect(task).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(20_000)
+      sequence.intent(i % 2 ? 'second' : 'first', false)
+    }
+    await expect(work).resolves.toBe('done')
+    await expect(sequence(task)).resolves.toBe('done')
+    await sequence.close()
+  })
+
+  it('rejects queued and new tasks on close but drains a running non-replayable callback', async () => {
+    const sequence = CreateImageSequence()
+    const gate = deferred()
+    const active = sequence(() => gate.promise)
+    const pending = sequence(async () => 'not reached', 0)
+    const closing = sequence.close()
+    expect(sequence.close()).toBe(closing)
+    await expect(pending).rejects.toThrow('closed')
+    await expect(sequence(async () => 'not reached')).rejects.toThrow('closed')
+    gate.resolve()
+    await Promise.all([active, closing])
+  })
+
+  it('charges each command only for active time across pauses and command boundaries', () => {
+    vi.useFakeTimers()
+    const expired = vi.fn()
+    const timer = createImageTimer(expired)
+    vi.advanceTimersByTime(50_000)
+    timer.reset('avifenc')
+    vi.advanceTimersByTime(120_000)
+    timer.pause()
+    vi.advanceTimersByTime(300_000)
+    timer.resume()
+    vi.advanceTimersByTime(59_999)
+    expect(expired).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(expired).toHaveBeenCalledWith('avifenc')
+    timer.close()
+  })
+
   it('runs image tasks one at a time in FIFO order', async () => {
     const sequence = CreateImageSequence()
     const gate = deferred()

@@ -10,6 +10,16 @@
   letter-spacing: .04em;
 }
 
+/* 失败提示沿用 PhotoCard 的原提示位置，不与“正在准备中”叠印。 */
+.admin-gallery .cover-preparing:has(~ .admin-photo-failure) {
+  display: none;
+}
+
+.admin-gallery .cover-area .cover-preparing.admin-photo-failure {
+  color: #8c2828;
+  background: #fff8f4;
+}
+
 .admin-avatar-trigger {
   display: block;
   width: 100%;

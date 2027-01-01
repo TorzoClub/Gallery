@@ -6,7 +6,7 @@ import { ApiError } from '../../api/dispatch'
 import { adminMutate, type TokenRejection, tokenRejectionOf, UNAUTHORIZED_EVENT } from '../../admin/api/client'
 import { updateInstanceConfig } from '../../admin/api/config'
 import { createGallery } from '../../admin/api/gallery'
-import { refreshAvatar, refreshThumb } from '../../admin/api/image'
+import { refreshAvatar } from '../../admin/api/image'
 import { fetchAdminPool } from '../../admin/api/pool'
 import { connectAdminPoolEvents } from '../../admin/api/events'
 import { mergeAdminPool } from '../../pool/merge'
@@ -29,6 +29,7 @@ import {
   type MemberSubmission,
   type RebuildReporter,
 } from './components/AdminConsole'
+import { photoReady, photoThumb, processingFailed, processingLabel, rebuildPhoto } from './admin-photo'
 import { instanceConfigFromSettings, settingsFromInstanceConfig } from './admin-settings'
 import styles from './index.module.scss'
 import './admin.css'
@@ -485,7 +486,9 @@ export default function AdminHome({ thisIsDisplay }: { thisIsDisplay: boolean })
       throw new Error('后台数据尚未读取完成')
     }
 
+    // 自动处理尚未结束的相片不参与重建，也不计入剩余项目。
     const photos = state.pool.galleries.flatMap(gallery => gallery.photos)
+      .filter(photo => photoReady(photo) || processingFailed(photo))
     const members = state.pool.members
     const total = photos.length + members.length
     let done = 0
@@ -493,7 +496,7 @@ export default function AdminHome({ thisIsDisplay }: { thisIsDisplay: boolean })
 
     for (const photo of photos) {
       try {
-        await refreshThumb({ photo_id: photo.id })
+        await rebuildPhoto(photo)
       } catch (error) {
         reporter.error(`相片 #${photo.id}：${getApiErrorMessage(error, '重建失败')}`)
       }
@@ -537,11 +540,15 @@ export default function AdminHome({ thisIsDisplay }: { thisIsDisplay: boolean })
         for (const photo of gallery.photos) {
           const id = Number(photo.member_id)
           const list = by_member.get(id) ?? []
+          const ready = photoReady(photo)
           list.push({
             id: photo.id,
-            thumbUrl: photo.thumb_url,
-            srcUrl: photo.src_optimized,
-            srcHdrUrl: photo.src_optimized_hdr,
+            thumbUrl: photoThumb(photo),
+            previewUrl: photo.preview_url,
+            averageColor: photo.average_color,
+            processingLabel: processingLabel(photo),
+            srcUrl: ready ? photo.src_optimized : '',
+            srcHdrUrl: ready ? photo.src_optimized_hdr : null,
             width: photo.width,
             height: photo.height,
             desc: photo.desc,

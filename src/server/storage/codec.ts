@@ -1,5 +1,6 @@
 import Immutable from 'immutable'
 import * as z from 'zod'
+import { PHOTO_PROCESSING_STATUSES } from '../../shared/photo-processing'
 import {
   asGalleryID,
   asMemberID,
@@ -14,7 +15,7 @@ import {
 } from '../common/ID'
 import { type Gallery, type Vote } from '../core/Gallery'
 import { asQQNumber, type Member } from '../core/Member'
-import { type Photo } from '../core/Photo'
+import { PHOTO_AVERAGE_COLOR, PHOTO_PREVIEW_URL, type Photo } from '../core/Photo'
 import { type Pool } from '../core/Pool'
 import { type InstanceConfig } from '../config/instance'
 
@@ -40,6 +41,12 @@ export const PhotoJsonSchema = z.strictObject({
   width: z.number().int().positive(),
   height: z.number().int().positive(),
   has_hdr_optimized: z.boolean().default(false),
+  processing_status: z.enum(PHOTO_PROCESSING_STATUSES).default('READY'),
+  average_color: z.string().regex(PHOTO_AVERAGE_COLOR).nullable().optional(),
+  preview_url: z.string().regex(PHOTO_PREVIEW_URL).nullable().optional(),
+  submission_key: z.string().optional(),
+  submission_fingerprint: z.string().optional(),
+  processing_failures: z.number().int().nonnegative().optional(),
   is_hdr: z.boolean().optional(),
   member_id: idNumber,
   created_at: dateString,
@@ -117,6 +124,12 @@ export function toPhotoJson(photo: Photo): PhotoJson {
     width: photo.width,
     height: photo.height,
     has_hdr_optimized: photo.has_hdr_optimized,
+    processing_status: photo.processing_status ?? 'READY',
+    average_color: photo.average_color,
+    preview_url: photo.preview_url,
+    submission_key: photo.submission_key,
+    submission_fingerprint: photo.submission_fingerprint,
+    processing_failures: photo.processing_failures,
     member_id: photo.member_id,
     created_at: toDateString(photo.created_at),
     updated_at: toDateString(photo.updated_at),
@@ -133,6 +146,12 @@ export function fromPhotoJson(json: PhotoJson): Photo {
     width: json.width,
     height: json.height,
     has_hdr_optimized: json.has_hdr_optimized,
+    processing_status: json.processing_status,
+    average_color: json.average_color,
+    preview_url: json.preview_url,
+    submission_key: json.submission_key,
+    submission_fingerprint: json.submission_fingerprint,
+    processing_failures: json.processing_failures,
     member_id: asMemberID(json.member_id),
     created_at: toDate(json.created_at),
     updated_at: toDate(json.updated_at),

@@ -28,36 +28,44 @@
   --tape-bg: rgb(190 222 238 / 0.72);
   --tape-bg-loose: linear-gradient(90deg, rgb(190 222 238 / 0.72) 55%, rgb(214 236 247 / 0.82));
   --tape-edge: rgb(48 103 133 / 0.22);
+  --tape-ink: rgb(48 103 133 / 0.25);
+}
+
+.photo-card-tape.is-processing {
+  --tape-bg: rgb(185 224 190 / 0.72);
+  --tape-bg-loose: linear-gradient(90deg, rgb(185 224 190 / 0.72) 55%, rgb(211 238 215 / 0.82));
+  --tape-edge: rgb(36 91 53 / 0.22);
+  --tape-ink: rgb(36 91 53 / 0.48);
 }
 
 /*
- * 胶带上的 HDR 字样：每个字由 hdrTapeWords() 算好位置后绝对定位，只保留和胶带相交的字。
+ * 胶带上的字样：每个字由 tapeWords() 算好位置后绝对定位，只保留和胶带相交的字。
  * 外层只在胶带内裁切；不给 .photo-card-tape 加 overflow，否则会把按钮扩大后的点击区裁掉。
- * 字盒宽高和旋转角由 HdrTapeLabel 写进来的 CSS 变量决定，与 hdr.ts 的 HDR_TAPE_MATRIX 一致。
+ * 字盒宽高和旋转角由 TapeLabel 写进来的 CSS 变量决定。
  */
-.photo-card-tape-hdr {
+.photo-card-tape-pattern {
   position: absolute;
   inset: 0;
   overflow: hidden;
   pointer-events: none;
 }
 
-.photo-card-tape-hdr-word {
+.photo-card-tape-word {
   position: absolute;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: var(--hdr-word-w, 12px);
-  height: var(--hdr-word-h, 6px);
+  width: var(--tape-word-w);
+  height: var(--tape-word-h);
   font-family: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
   font-size: 6px;
   font-weight: 700;
   line-height: 1;
   letter-spacing: 0.2px;
-  color: rgb(48 103 133 / 0.25);
+  color: var(--tape-ink);
   white-space: nowrap;
   user-select: none;
-  transform: rotate(var(--hdr-rotate, -30deg));
+  transform: rotate(var(--tape-rotate));
   transform-origin: 50% 50%;
 }
 

@@ -94,7 +94,7 @@ PUBLIC_BASE_URL=http://<浏览器实际访问的地址>:7001
 curl http://127.0.0.1:7001/healthz
 ```
 
-然后检查后台 API 响应中的 `avatar_thumb_url`、`thumb_url`、`optimized_url` 是否使用当前访问 origin。也可以在浏览器 Network 面板确认图片请求不再指向 localhost。
+然后检查后台 API 响应中的 `avatar_thumb_url` 和 `READY` 相片的 `thumb_url`、`src_optimized` 是否使用当前访问 origin。也可以在浏览器 Network 面板确认图片请求不再指向 localhost。
 
 `PUBLIC_BASE_URL` 与实际访问地址不一致时，图片和头像会加载到错误的 origin；这不是前端缓存问题，不要靠清理浏览器缓存解决。相关配置说明见 [configure.md](configure.md#监听地址与公开-url)。
 
@@ -138,9 +138,18 @@ HTML 是 `no-cache`，正常情况下刷新会重新验证。若浏览器或 CDN
 
 QQ number 是成员身份的一部分，创建后不可修改。`adminUpdateMember` 不接受 `qq_num`；如果需要新 QQ，必须创建新成员。
 
+## 投稿超时或没有看到“大感谢”
+
+先对照请求日志，区分上传和受理：
+
+- `/upload-image`：上传进度到 100% 不代表校验完成，拿到 `temp_id` 也只表示临时文件已保存。XHR 没有客户端超时，仍要检查文件传输、元数据校验和各层代理的限制。
+- `/mutate/acceptSubmission`：不等转换队列。响应丢失时，用同一 `request_id` 和原请求内容重试确认，别先换键或重新上传。原图和正式相片都落盘才算投稿成功。
+- 普通 dispatch 的客户端超时为 360 秒。旧 `submitPhoto`、换图和后台重建仍同步等待排队和编码；客户端断开不代表服务端任务已取消。
+
 ## 大图 404 / optimized 不存在
 
-- 前端请求的是 `/images/optimized/` 下的 `-sdr.avif` 和无后缀 thumb。
+- 先看 `processing_status`：`RECEIVED` 没有缩略图，`THUMB_READY` 还不能开大图。此时派生图地址为空是正常的，不要从原图文件名拼出地址请求。
+- `READY` 相片的 SDR 大图在 `/images/optimized/` 下，后缀为 `-sdr.avif`；缩略图在 `/images/thumb/` 下，为无后缀 AVIF。
 - 旧相片或缺失衍生图会直接 404，不回退原图。
 - 在后台执行“重新生成图片”，会重建相片的 SDR optimized/thumb 和成员头像 thumb；旧命名文件及旧的 HDR AVIF 会被清理。
 - 旧 storage 中可能残留 `.jpg`/无变体文件；执行一次重建即可转换为 `.avif` 命名。
@@ -154,13 +163,11 @@ QQ number 是成员身份的一部分，创建后不可修改。`adminUpdateMemb
 - 需要重建已有图片时，在后台使用“重新生成图片”操作。
 - `max_upload_bytes` 不能超过 `HTTP_BODY_HARD_LIMIT_BYTES`，否则服务端返回 400。
 
-## 图片处理排队
+## 相片一直显示 PROCESSING
 
-同一时刻只允许一个图片转换任务执行。连续投稿多张相片、或同时点多个后台“重新生成图片”时，后面的请求会等待前面的 SDR/HDR/缩略图生成完成，而不是并行抢内存。
-
-- 前端图片相关请求的等待上限是 360 秒；nginx 也要把 `proxy_read_timeout` / `proxy_send_timeout` 放宽到至少 360 秒。
-- 客户端超时或关闭页面不会取消已经排队/执行中的服务端任务；图片可能仍在后台继续生成。
-- `/upload-image` 本身不排队，图片转换排队时仍可以继续上传临时文件。
+1. 对比最新 ClientPool 和页面状态。快照已是 `READY` 时检查 `/events/pool` 是否重连、nginx 是否关闭 buffering；重连跳过中间状态是正常的。
+2. 仍未就绪时看队列等待和分阶段日志。同一时刻只跑一个转换阶段，新稿缩略图优先。内存余量不确定时会终止低优先级阶段再重跑，不算失败。
+3. 后台查看 `processing_failures`，检查磁盘空间、原图和编码工具。缩略图或 SDR 连续失败 3 次会停止自动重试，仍保留原稿；排除原因后用“重新生成图片”（`adminRefreshThumb`）重建，不必撤稿重投。
 
 ## storage lock 冲突
 

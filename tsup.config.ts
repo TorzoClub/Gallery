@@ -6,6 +6,7 @@ const build_info = getBuildInfo()
 export default defineConfig({
   entry: {
     index: 'src/server/index.ts',
+    'image-worker': 'src/server/instance/image-worker.ts',
     'cli/init-storage': 'src/server/cli/init-storage.ts',
     'cli/update-storage': 'src/server/cli/update-storage.ts',
     'cli/migration-legacy': 'src/server/cli/migration-legacy.ts',

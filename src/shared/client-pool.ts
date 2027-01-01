@@ -1,6 +1,8 @@
+import type { PhotoProcessing } from './photo-processing'
+
 export type DateTimeString = string
 
-export type ClientPhotoBase = {
+export type ClientPhotoBase = PhotoProcessing & {
   id: number
   index: number
   desc: string

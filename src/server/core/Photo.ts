@@ -1,3 +1,4 @@
+import { PHOTO_PROCESSING_STATUSES, type PhotoProcessing } from '../../shared/photo-processing'
 import { type MemberID, type PhotoID } from '../common/ID'
 import { badRequest } from '../common/error'
 import {
@@ -8,21 +9,16 @@ import {
 
 export type Format = ImageFormat
 
-export type Photo = {
-  id: PhotoID
-  index: number
-  desc: string
-  src: string
+export const PHOTO_AVERAGE_COLOR = /^#[0-9a-fA-F]{6}$/
+export const PHOTO_PREVIEW_URL = /^\/images\/thumb\/preview-[A-Za-z0-9_-]+\.png$/
+
+export type Photo = PhotoDraft & {
   format: Format
-  width: number
-  height: number
-  has_hdr_optimized: boolean
-  member_id: MemberID
   created_at: Date
   updated_at: Date
 }
 
-export type PhotoDraft = {
+export type PhotoDraft = PhotoProcessing & {
   id: PhotoID
   index: number
   desc: string
@@ -31,6 +27,9 @@ export type PhotoDraft = {
   height: number
   has_hdr_optimized: boolean
   member_id: MemberID
+  submission_key?: string
+  submission_fingerprint?: string
+  processing_failures?: number
 }
 
 function checkDate(name: string, value: Date): void {
@@ -70,6 +69,19 @@ export function checkPhoto(photo: Photo): Photo {
   if (typeof photo.has_hdr_optimized !== 'boolean') {
     throw badRequest('相片 has_hdr_optimized 必须是 boolean')
   }
+  if (photo.processing_status !== undefined && !PHOTO_PROCESSING_STATUSES.includes(photo.processing_status)) {
+    throw badRequest('相片 processing_status 不合法')
+  }
+  if (photo.average_color != null && !PHOTO_AVERAGE_COLOR.test(photo.average_color)) {
+    throw badRequest('相片 average_color 必须是 #RRGGBB')
+  }
+  if (photo.preview_url != null && !PHOTO_PREVIEW_URL.test(photo.preview_url)) {
+    throw badRequest('相片 preview_url 不是合法的预览图路径')
+  }
+  if (photo.processing_failures !== undefined &&
+      (!Number.isSafeInteger(photo.processing_failures) || photo.processing_failures < 0)) {
+    throw badRequest('相片 processing_failures 必须是非负整数')
+  }
 
   checkDate('created_at', photo.created_at)
   checkDate('updated_at', photo.updated_at)
@@ -92,6 +104,12 @@ export function createPhoto(draft: PhotoDraft, now: Date): Photo {
     width: draft.width,
     height: draft.height,
     has_hdr_optimized: draft.has_hdr_optimized,
+    processing_status: draft.processing_status ?? 'READY',
+    average_color: draft.average_color,
+    preview_url: draft.preview_url,
+    submission_key: draft.submission_key,
+    submission_fingerprint: draft.submission_fingerprint,
+    processing_failures: draft.processing_failures,
     member_id: draft.member_id,
     created_at: now,
     updated_at: now,

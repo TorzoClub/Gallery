@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { isHdrCicp, parseAvifCicp, parseAvifInfo, parsePngCicp } from '../../src/server/storage/hdr'
 import { supportsHdrDisplay } from '../../src/web/utils/browser'
 import { chooseDetailSource } from '../../src/web/components/Detail/hdr'
-import { HDR_TAPE_MATRIX, hdrTapeWords, photoCardTapeHdr } from '../../src/web/components/PhotoCard/hdr'
+import { HDR_TAPE_MATRIX, PROCESSING_TAPE_MATRIX, photoCardTapeHdr, tapePattern, tapeWords } from '../../src/web/components/PhotoCard/hdr'
 import { formatFromFilename, mimeTypeOf } from '../../src/server/common/image-name'
 
 function pngWithCicp(values: readonly [number, number, number, number]): Buffer {
@@ -99,6 +99,13 @@ describe('HDR display detection', () => {
 })
 
 describe('HDR tape', () => {
+  it('marks processing on any screen until the original tape can return', () => {
+    expect(tapePattern(true, true)?.label).toBe('PROCESSING')
+    expect(tapePattern(true, false)?.label).toBe('PROCESSING')
+    expect(tapePattern(false, true)?.label).toBe('HDR')
+    expect(tapePattern(false, false)).toBeNull()
+  })
+
   it('marks the tape only when the photo has HDR and the display supports it', () => {
     expect(photoCardTapeHdr(true, true)).toBe(true)
     expect(photoCardTapeHdr(true, false)).toBe(false)
@@ -108,16 +115,24 @@ describe('HDR tape', () => {
   })
 })
 
-describe('HDR tape words', () => {
-  const rad = HDR_TAPE_MATRIX.rotate * Math.PI / 180
-  const half_w = (HDR_TAPE_MATRIX.word_width * Math.abs(Math.cos(rad))
-    + HDR_TAPE_MATRIX.word_height * Math.abs(Math.sin(rad))) / 2
-  const half_h = (HDR_TAPE_MATRIX.word_width * Math.abs(Math.sin(rad))
-    + HDR_TAPE_MATRIX.word_height * Math.abs(Math.cos(rad))) / 2
+describe.each([HDR_TAPE_MATRIX, PROCESSING_TAPE_MATRIX])('$label tape words', matrix => {
+  const rad = matrix.rotate * Math.PI / 180
+  const half_w = (matrix.word_width * Math.abs(Math.cos(rad))
+    + matrix.word_height * Math.abs(Math.sin(rad))) / 2
+  const half_h = (matrix.word_width * Math.abs(Math.sin(rad))
+    + matrix.word_height * Math.abs(Math.cos(rad))) / 2
+
+  it('uses a word box wide enough for the label and separates adjacent words', () => {
+    const words = tapeWords(96, 17, matrix)
+    expect(matrix.word_width).toBeGreaterThanOrEqual(matrix.label.length * 3.8)
+    const first = words.find(word => word.key === '0:1')!
+    const next = words.find(word => word.key === '1:1')!
+    expect(Math.hypot(next.x - first.x, next.y - first.y)).toBeCloseTo(matrix.word_width + matrix.gap_x)
+  })
 
   it('keeps only words whose rotated box intersects the tape', () => {
     for (const width of [38, 68, 96]) {
-      const words = hdrTapeWords(width, 17)
+      const words = tapeWords(width, 17, matrix)
       expect(words.length).toBeGreaterThan(0)
       for (const word of words) {
         expect(word.x + half_w).toBeGreaterThan(0)
@@ -130,7 +145,7 @@ describe('HDR tape words', () => {
 
   it('reaches every tape edge instead of only the middle', () => {
     for (const width of [38, 68, 96]) {
-      const words = hdrTapeWords(width, 17)
+      const words = tapeWords(width, 17, matrix)
       expect(Math.min(...words.map(word => word.x - half_w))).toBeLessThanOrEqual(0)
       expect(Math.max(...words.map(word => word.x + half_w))).toBeGreaterThanOrEqual(width)
       expect(Math.min(...words.map(word => word.y - half_h))).toBeLessThanOrEqual(0)
@@ -139,14 +154,14 @@ describe('HDR tape words', () => {
   })
 
   it('culls fully hidden words: fewer than the old fixed 30 at the widest tape', () => {
-    expect(hdrTapeWords(96, 17).length).toBeLessThan(30)
-    expect(hdrTapeWords(38, 17).length).toBeLessThan(hdrTapeWords(96, 17).length)
+    expect(tapeWords(96, 17, matrix).length).toBeLessThan(30)
+    expect(tapeWords(38, 17, matrix).length).toBeLessThan(tapeWords(96, 17, matrix).length)
   })
 
   it('returns no words for invalid dimensions', () => {
-    expect(hdrTapeWords(0, 17)).toEqual([])
-    expect(hdrTapeWords(96, 0)).toEqual([])
-    expect(hdrTapeWords(Number.NaN, 17)).toEqual([])
-    expect(hdrTapeWords(-1, 17)).toEqual([])
+    expect(tapeWords(0, 17, matrix)).toEqual([])
+    expect(tapeWords(96, 0, matrix)).toEqual([])
+    expect(tapeWords(Number.NaN, 17, matrix)).toEqual([])
+    expect(tapeWords(-1, 17, matrix)).toEqual([])
   })
 })

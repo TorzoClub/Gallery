@@ -113,6 +113,7 @@ async function requestJson(
 
 export async function createTestContext(options: {
   now?: Date
+  submission_stage_delay_ms?: number
   api_base_path?: string
   storage_path?: string
   remove_dir_on_close?: boolean
@@ -125,6 +126,7 @@ export async function createTestContext(options: {
 
   const env = loadEnvConfig({
     APP_ENV: 'test',
+    SUBMISSION_STAGE_DELAY_MS: options.submission_stage_delay_ms?.toString(),
     HTTP_PORT: '7011',
     HTTP_HOST: '127.0.0.1',
     STORAGE_PATH: dir,
@@ -144,7 +146,7 @@ export async function createTestContext(options: {
     allow_empty_data: true,
     logger,
   })
-  const instance = await createInstance({ env, storage, logger })
+  const instance = await createInstance({ env, storage, logger, clock: () => current_now })
 
   // Imported lazily to keep the helper independent from the HTTP module's types.
   const { constructApi } = await import('../../src/server/api')

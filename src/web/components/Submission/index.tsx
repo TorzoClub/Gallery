@@ -447,7 +447,23 @@ function ScriptPlayer({ script, changeScript }: { script: Script; changeScript: 
   )
 }
 
+// 切到“大感谢”时表单会卸载，延迟上墙应当继续；整个投稿剧本离开时才提前放行。
+export const SubmissionLifetime = React.createContext<React.RefObject<AbortController> | null>(null)
+
 export default function Submission({ gallery }: { gallery: GalleryView }) {
+  const [lifetime] = useState(() => ({ current: new AbortController() }))
+  useEffect(() => {
+    function leave() {
+      lifetime.current.abort()
+      lifetime.current = new AbortController()
+    }
+    window.addEventListener('pagehide', leave)
+    return () => {
+      window.removeEventListener('pagehide', leave)
+      leave()
+    }
+  }, [lifetime])
+
   useEffect(() => {
     useSubmissionStore.setState({
       gallery_id: gallery.id,
@@ -464,16 +480,18 @@ export default function Submission({ gallery }: { gallery: GalleryView }) {
 
   const [current_script, setCurrentScript] = useState<Script>(first_script)
   return (
-    <div className={s.Submission}>
-      <ScriptPlayer
-        key={current_script.id}
-        script={current_script}
-        changeScript={s => {
-          setTimeout(() => {
-            setCurrentScript(() => s)
-          })
-        }}
-      />
-    </div>
+    <SubmissionLifetime.Provider value={lifetime}>
+      <div className={s.Submission}>
+        <ScriptPlayer
+          key={current_script.id}
+          script={current_script}
+          changeScript={s => {
+            setTimeout(() => {
+              setCurrentScript(() => s)
+            })
+          }}
+        />
+      </div>
+    </SubmissionLifetime.Provider>
   )
 }

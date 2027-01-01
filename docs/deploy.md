@@ -76,6 +76,8 @@ services:
 
 端口必须允许 nginx 容器访问。若 nginx 与 API 都在 Docker 中，也可以改成同一 Docker network，再用服务名访问。
 
+同一 storage 只启动一个 API 实例。保留 `init: true` 回收子进程；新投稿的图片转换分阶段在子进程组里运行，只有主进程发布正式图片、写入 JSON。暂停不会释放内存，限额内无法确认余量时，先终止被抢占的阶段，等缩略图处理完再重跑该阶段。
+
 ## 4. `.env.production`
 
 从模板复制并至少配置：
@@ -233,43 +235,31 @@ extra_hosts:
   - "host.docker.internal:host-gateway"
 ```
 
-SSE 必须关闭 buffering，图片上传/重建请求至少允许 360 秒。Cloudflare 的证书在 Cloudflare 侧配置，不要在 origin 重复修改证书。
+SSE 必须关闭 buffering。上传 XHR 没有客户端超时，普通 dispatch 为 360 秒。新投稿受理不等编码，但文件上传仍需传输和校验，旧 `submitPhoto`、换图和重建也仍要等待转换，代理超时建议至少 360 秒。外层代理的限制另算。Cloudflare 的证书在 Cloudflare 侧配置，不要在 origin 重复修改证书。
 
 ## 8. 升级
 
-先拉新镜像，再 recreate：
+先拉新镜像，再停服备份整个 storage（JSON 和图片一起）。确认备份成功后才启动新版本：
 
 ```bash
-IMAGE_TAG=4.3.1 \
-STORAGE_HOST_PATH=/srv/torzo/storage \
-docker compose -f compose.server.yaml pull
-
-IMAGE_TAG=4.3.1 \
-STORAGE_HOST_PATH=/srv/torzo/storage \
+export IMAGE_TAG=4.3.1 STORAGE_HOST_PATH=/srv/torzo/storage
+docker compose -f compose.server.yaml pull &&
+docker compose -f compose.server.yaml stop api &&
+tar -czf /srv/torzo/storage-backup-$(date +%F-%H%M%S).tar.gz -C /srv/torzo storage &&
 docker compose -f compose.server.yaml up -d
-```
-
-升级前备份：
-
-```bash
-docker compose -f compose.server.yaml stop api
-tar -czf /srv/torzo/storage-backup-$(date +%F-%H%M).tar.gz -C /srv/torzo storage
-docker compose -f compose.server.yaml start api
 ```
 
 不要把存储放在临时目录，也不要执行 `docker compose down -v`。
 
 ## 9. 回滚
 
-镜像 tag 是 immutable 的，直接回到旧 tag：
+先停服并另存当前 storage。即使同为 schema v2，旧版严格校验也会拒绝新增的相片处理字段。回滚到不兼容的版本前，先恢复与旧版匹配的完整备份；备份之后的投稿、投票和编辑不会随备份恢复。确认数据兼容后再切回旧 tag：
 
 ```bash
 IMAGE_TAG=旧版本 \
 STORAGE_HOST_PATH=/srv/torzo/storage \
 docker compose -f compose.server.yaml up -d
 ```
-
-如果回滚涉及 storage schema，必须先恢复对应备份；不要用新版本 storage 启动旧版本应用。
 
 ## 10. 验收
 
@@ -280,4 +270,5 @@ docker compose -f compose.server.yaml up -d
 - 图片 URL 使用配置的 `PUBLIC_BASE_URL`
 - 后台可以登录并读取完整 AdminPool
 - SSE 不被 nginx buffering
+- 新稿受理后关页不影响处理；重启后能继续未完成的阶段，重新连接 SSE 可看到当前状态
 - 重启服务器后容器自动恢复（`restart: unless-stopped`）

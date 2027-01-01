@@ -13,7 +13,8 @@ import SubmittedPhotoCard from './SubmittedPhotoCard'
 
 import image_同装同装 from '../../assets/同装 同装.png'
 import { getClientPoolState } from 'pool/store'
-import { submittedPhotoView, type GalleryView, type PhotoView } from 'pool/view'
+import { memberMap } from 'pool/selectors'
+import { toPhotoView, type GalleryView, type PhotoView } from 'pool/view'
 import { thunkify } from 'ramda'
 import { dateDiffInDays, isInvalidDate, isNextMonth, isNextWeek, monthDiff, stringifyWeekDay } from 'utils/date'
 import { signal_critical_error } from 'signals'
@@ -31,34 +32,27 @@ export function init(init_args : InitArgs) {
     const [ failure, setFailure ] = useState<Error | null>(null)
     const [ loading, setLoading ] = useState(false)
 
-    const submission_store = useSubmissionStore()
-    console.log('submission_store', submission_store)
-
     return (
       <div style={{ position: 'relative', height: '100px', display: 'flex', justifyContent: 'center', alignItems: 'center', flexDirection: 'column' }}>
         <div style={{ width: '200px' }}>
           <WaitingInputFrame
             initFocus={false}
             isFailure={Boolean(failure)}
-            disabled={false}
+            disabled={loading}
             placeholder="输入你的 QQ 号"
-            handleInputChange={() => {
-              console.log('handleInputChange')
-              setFailure(null)
-            }}
+            handleInputChange={() => setFailure(null)}
             handlesubmitDetect={async (qq_num) => {
-              console.log('handlesubmitDetect')
               setLoading(true)
               try {
                 const [confirmResult] = await Promise.all([confirmMember(Number(qq_num)), timeout(1500)])
                 if (confirmResult) {
-                  // ctx.stored_qq_num = qq_num
                   useSubmissionStore.setState({ qq_num })
-                  // submission_store.setQQNum(qq_num)
                   await p.loginSuccess(qq_num)
                 } else {
                   setFailure(new Error('朋友，你这个Q号不对，再看看？'))
                 }
+              } catch (error) {
+                setFailure(error instanceof Error ? error : new Error(String(error)))
               } finally {
                 setLoading(false)
               }
@@ -364,6 +358,7 @@ export function init(init_args : InitArgs) {
     })
   }
   const select_我说说的你怎么就当真了 = () => select('我说说的你怎么就当真了？', componentScript([], ({ changeScript }) => {
+    const form = useMemo(() => script_PhotoCreateOrEditWithTitle('好吧，那你就再重新投稿咯', 'CREATE'), [])
     useEffect(() => {
       useSubmissionStore.setState({ photo: null })
     }, [])
@@ -371,7 +366,7 @@ export function init(init_args : InitArgs) {
     return (
       <>
         <RenderContent
-          Content={script_PhotoCreateOrEditWithTitle('好吧，那你就再重新投稿咯', 'CREATE').Content}
+          Content={form.Content}
           changeScript={changeScript}
           showContentWaittime={0}
         />
@@ -460,7 +455,14 @@ export function init(init_args : InitArgs) {
         if (pool_state.status !== 'ready') {
           throw new Error('ClientPool 尚未加载完成')
         }
-        const my_submission = submittedPhotoView(pool_state.pool, member_view)
+        if (member_view.active_gallery_id !== gallery_id) {
+          throw new Error('当前活动已变更，请刷新页面')
+        }
+        // SSE 可能落后于成员查询，不能把尚未上墙的稿件当成可新投稿。
+        const submitted = member_view.submitted_photo
+        const my_submission = submitted === null ? null : toPhotoView(
+          pool_state.pool, gallery_id, { ...submitted, member_id: null }, memberMap(pool_state.pool), member_view,
+        )
         useSubmissionStore.setState({ photo: my_submission })
         return my_submission
       }

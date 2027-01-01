@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { createPublicPoolSseGate } from '../../src/web/pool/sse-gate'
+import { createPublicPoolSseGate, createSubmissionPhotoGate } from '../../src/web/pool/sse-gate'
+import type { ClientPhotoBase, ClientPhotosEvent } from '../../src/shared/client-pool'
 
 function photosEvent(count: number) {
   return {
@@ -69,5 +70,90 @@ describe('public SSE gate', () => {
     expect(release()).not.toBeNull()
     expect(release()).toBeNull()
     expect(gate.buffer({ type: 'photos', update: photosEvent(2) })).toBe(false)
+  })
+})
+
+describe('new submission photo gate', () => {
+  function snapshot(ids: number[], processing_status: ClientPhotoBase['processing_status'] = 'RECEIVED') {
+    const gallery = photosEvent(1).galleries[0]!
+    return {
+      galleries: [1, 2].map(gallery_id => ({
+        id: gallery_id,
+        in_event: true as const,
+        photos: ids.map(id => ({
+          ...gallery.photos[0]!,
+          id,
+          src: `photo-${gallery_id}-${id}-${id === 4 ? '000000ff' : '0000000a'}.jpg`,
+          member_id: null,
+          processing_status,
+        })),
+      })),
+    }
+  }
+
+  function setup() {
+    let visible: ClientPhotosEvent = { galleries: [] }
+    const gate = createSubmissionPhotoGate(event => { visible = event })
+    return {
+      gate,
+      ids: (gallery = 0) => visible.galleries[gallery]?.photos.map(photo => photo.id),
+      photos: () => visible.galleries[0]?.photos,
+    }
+  }
+
+  it('handles SSE before the response without pausing unrelated changes, then releases the latest stage', () => {
+    const { gate, ids, photos } = setup()
+    const delay = gate.begin(1, 10, new Set([1]))
+    gate.receive(snapshot([1, 2, 3, 4]))
+    expect(ids()).toEqual([1, 4])
+    expect(ids(1)).toEqual([1, 2, 3, 4])
+    delay.accept(2)
+    expect(ids()).toEqual([1, 3, 4])
+    gate.receive(snapshot([2, 3, 4], 'READY'))
+    expect(ids()).toEqual([3, 4])
+    delay.release()
+    expect(ids()).toEqual([2, 3, 4])
+    expect(photos()?.[0]?.processing_status).toBe('READY')
+  })
+
+  it('accepts before SSE and does not resurrect a withdrawal in a newer snapshot', () => {
+    const { gate, ids } = setup()
+    const delay = gate.begin(1, 10, new Set())
+    delay.accept(2)
+    gate.receive(snapshot([1, 2, 3]))
+    expect(ids()).toEqual([1, 3])
+    gate.receive(snapshot([3]))
+    delay.release()
+    expect(ids()).toEqual([3])
+  })
+
+  it('releases on failure or departure, ignores late responses and never hides an already visible retry', () => {
+    const { gate, ids } = setup()
+    const delay = gate.begin(1, 10, new Set())
+    gate.receive(snapshot([2]))
+    delay.release()
+    expect(ids()).toEqual([2])
+    delay.accept(2)
+    delay.release()
+    const retry = gate.begin(1, 10, new Set([2]))
+    retry.accept(2)
+    gate.receive(snapshot([2, 4]))
+    expect(ids()).toEqual([2, 4])
+    retry.release()
+  })
+
+  it('keeps overlapping delays independent and allows future snapshots after both end', () => {
+    const { gate, ids } = setup()
+    const first = gate.begin(1, 10, new Set())
+    const second = gate.begin(1, 255, new Set())
+    first.accept(2)
+    gate.receive(snapshot([2, 3, 4]))
+    expect(ids()).toEqual([3])
+    first.release()
+    expect(ids()).toEqual([2, 3])
+    second.release()
+    expect(ids()).toEqual([2, 3, 4])
+    gate.receive(snapshot([4]))
+    expect(ids()).toEqual([4])
   })
 })

@@ -5,6 +5,7 @@ import { removeGallery } from '../../../admin/api/gallery'
 import Popover from '../../../components/Popover'
 import AddPhotoPopover from './AddPhotoPopover'
 import { getApiErrorMessage } from '../../../admin/utils/errors'
+import { photoThumb, processingLabel } from '../admin-photo'
 import {
   compareDateTimeLocalValue,
   fromDateTimeLocalValue,
@@ -498,13 +499,28 @@ export default function GalleryManagePanel({ gallery, members, member_history, o
                                   if (photo === undefined) {
                                     return <span key={vote.id} className={styles.muted}>#{vote.photo_id}</span>
                                   }
+                                  const thumb = photoThumb(photo) || photo.preview_url
+                                  const label = processingLabel(photo)
+                                  const title = label ? `相片 #${photo.id} · ${label}` : photo.desc
+                                  if (!thumb) {
+                                    return (
+                                      <span
+                                        key={vote.id}
+                                        className={styles.voteThumb}
+                                        style={{ backgroundColor: photo.average_color ?? '#e7e3da' }}
+                                        role="img"
+                                        aria-label={title}
+                                        title={title}
+                                      />
+                                    )
+                                  }
                                   return (
                                     <img
                                       key={vote.id}
                                       className={styles.voteThumb}
-                                      src={photo.thumb_url}
+                                      src={thumb}
                                       alt={`相片 ${photo.id}`}
-                                      title={photo.desc}
+                                      title={title}
                                     />
                                   )
                                 })}

@@ -16,7 +16,7 @@ type Props = {
 
 export default function UploadDrive({ children, paperRef, progress, busy, action, onUpload }: Props) {
   const done = progress === 100
-  const status = done ? '已完成' : busy ? (progress === 99 ? '确认中' : '工作中') : '待机中'
+  const status = done ? '已完成' : busy ? (progress === 99 ? '确认中' : '上传中') : '待机中'
 
   return (
     <div className={s.Drive}>
@@ -28,8 +28,12 @@ export default function UploadDrive({ children, paperRef, progress, busy, action
       <div className={s.Machine}>
         <div className={s.Slot} aria-hidden />
         <div className={s.Readout} role="progressbar" aria-label="上传进度" aria-valuenow={progress ?? 0}>
-          <SegmentLCDProgress progress={progress ?? 0} height={30} frameThickness={0}
-            screenPadding={7} segmentWidth={5} segmentGap={2} />
+          <SegmentLCDProgress
+            progress={(status === '确认中') ? 100 : (progress ?? 0)}
+            height={30}
+            frameThickness={0}
+            screenPadding={8}
+          />
         </div>
         <div className={s.Controls}>
           <span className={`${speaker.grille} ${s.Speaker}`} aria-hidden />

@@ -1,3 +1,67 @@
+# Torzo Gallery 4.4.1
+
+- 发布日期：2027-01-03
+- 版本：`4.4.1`
+- Git tag：`v4.4.1`
+- 对比基准：`v4.4.0` (`6d92566`)
+- 对比链接：https://github.com/TorzoClub/Gallery/compare/v4.4.0...v4.4.1
+
+## 概览
+
+4.4.1 是 4.4.0 的补丁版本：把图片处理超时从固定的 180 秒改为 `.env` 可配置、默认 1800 秒，修复慢速服务器上 12MP HEIC 的全尺寸 AVIF 编码在 180 秒时被终止、连续 3 次后进入失败态的问题；同时提前预载“大感谢”图片，并在投稿上传期间暂停新的瀑布流图片下载，减少投稿完成后的图片等待和带宽争用。
+
+本次没有 storage schema、公开 API 或必需环境变量变更。新增可选的 `IMAGE_PROCESSING_TIMEOUT_SECONDS`。
+
+## 图片处理超时
+
+- 新增环境变量 `IMAGE_PROCESSING_TIMEOUT_SECONDS`，单位秒，默认 `1800`（30 分钟）。
+- 图片转换 worker 的外部命令和 worker 内处理步骤分别独立计时；超时后父进程终止 worker，并把当前阶段计为一次失败；连续失败 3 次后停止自动重试，后台仍可通过“重新生成图片”重建。
+- 4.4.0 中该上限写死为 180 秒；低性能 VPS 上缩略图可以完成，但全尺寸 SDR AVIF 编码可能超过 180 秒。4.4.1 把转换 watchdog 默认提高到 1800 秒，并允许在 `.env.production` 中覆盖；修改后需重启 API。
+- 仅 worker 之外的启动、工具探测等辅助命令保留 180 秒短超时；图片处理超时不改变上传、普通 dispatch、nginx 或 Vitest 的超时。
+- 同步更新 `.env.example`、配置与图片处理文档、故障排查文档，并增加默认值、自定义值和超时计时的测试。
+
+## 投稿体验
+
+- 点击“是的吧我要参加”后立即预载“大感谢”图片，不再等待 QQ 确认。
+- 新增关键图片串行通道：大感谢预载（下载并解码）和投稿上传 XHR 全程串行执行；普通瀑布流图片只在真正开始下载时经过该通道，下载过程本身不占用通道。上传期间新的瀑布流下载会等待，已在途的下载继续。
+- 预载 30 秒超时；失败或超时回退原始资源 URL，并允许再次尝试。预载成功后，大感谢直接使用缓存的 blob URL。
+- 上传接入 `SubmissionLifetime` 的 abort signal：离开投稿或换台时中止上传 XHR 并释放关键通道。
+- 新增 4 个前端纯逻辑测试，覆盖关键任务先完成、触发普通下载后立即释放通道、触发失败后通道可复用，以及上传阻塞期间不触发瀑布流下载。
+
+## 接口、配置与升级
+
+- 无 storage schema 变更，不需要迁移；无公开 API 变化。
+- 没有新增必需环境变量。`IMAGE_PROCESSING_TIMEOUT_SECONDS` 可选，默认 1800 秒；在 `.env.production` 中配置后需重启 API。
+- 版本号更新：
+  - `package.json` → `4.4.1`
+  - `index.html` 静态资源 query → `v=4.4.1`
+  - `resources/report-card.html` 与 ReportCard 默认 Version 行 → `v4.4.1`
+- Git tag：`v4.4.1`
+
+## 验证
+
+本版本发布前验证通过：
+
+```text
+pnpm typecheck  通过
+pnpm lint       0 errors，2 warnings
+pnpm test       45 个测试文件，328 通过 / 10 跳过
+pnpm build      通过
+docker build --target check .
+                45 个测试文件，338 通过（含 HDR / HEIC）
+```
+
+说明：
+
+- lint 警告为既有组件告警，不阻塞发布。
+- 宿主测试跳过的 10 项需要 libavif 工具；Docker check 中全部通过。
+- 当前仍没有浏览器 UI 自动化测试；本次为超时 watchdog 和前端图片串行通道补充了纯逻辑测试。
+
+## 已知限制
+
+- 其余已知限制与 4.4.0 相同；Pillow 13.0.0 的 1 条 moderate Dependabot 告警仍需等待上游修复。
+- 线上已进入失败态的相片不会因重启自动解除；发布后需要在后台执行“重新生成图片”。
+
 # Torzo Gallery 4.4.0
 
 - 发布日期：2027-01-03

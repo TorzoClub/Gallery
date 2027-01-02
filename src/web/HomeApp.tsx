@@ -1,5 +1,5 @@
 import React from 'react'
-import { Memo } from 'vait'
+import { Reference } from 'vait'
 
 import ExplorePage from './layouts/Explore'
 // import CoverScroller from './layouts/CoverScroller'
@@ -9,7 +9,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import Navigator from './components/Navigator'
 
 
-export const appInitInfomation = Memo({
+export const appInitInfomation = Reference.tuple({
   picutre_support: { avif: false, webp: false }
 })
 

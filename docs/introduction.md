@@ -98,11 +98,13 @@ Node HTTP Server
 
 后台和公开页的写操作走两阶段 mutation：
 
-1. `prepare`：异步图片处理在这里执行，不进入持久化串行区；需要新 photo id 时调用内部 mutation `allocateId`。
+1. `prepare`：准备原图或同步流程需要的派生图，不进入持久化串行区；需要新 photo id 时调用内部 mutation `allocateId`。
 2. `commit`：同步完成纯 JS pool 变更，不允许在 commit 中 `await`。
 3. persistence：pool/config 的写入统一进入串行队列，按 commit 顺序落盘。
 
-`inner_mutations` 只供 `prepare` 内部调用，不属于 HTTP action 表，不会通过 `/mutate` 或 `/admin/mutate` 暴露。任何 pool 变化，包括 `next_id`，都必须立即进入持久化队列；不允许把状态变更留到下一次 mutation。
+`/explore` 新投稿用 `acceptSubmission`，换图用 `acceptSubmissionEdit`，原图和 Photo 落盘就返回，派生图分阶段生成，状态通过 SSE 推送；换图受理成功时旧图和派生文件立即清理。只改介绍仍用同步 `updateSubmission`；旧 `submitPhoto` 同步等待图片处理。转换子进程只写临时产物，主进程负责正式文件和 JSON。
+
+内部 mutation 不属于 HTTP action 表，不会通过 `/mutate` 或 `/admin/mutate` 暴露。任何 pool 变化，包括 `next_id`，都必须立即进入持久化队列；不允许把状态变更留到下一次 mutation。
 
 ## 技术栈
 
@@ -127,7 +129,7 @@ Node HTTP Server
 - `/explore` 与 `/behind` 是同级页面；页面切换用隐藏 stage，而不是 fixed 覆盖。
 - `/behind` 在 System Reports 之前有一本只读名单簿；`/member/<id>` 是单独的成员笔记本（CH. Member），从公开页 PhotoCard 的头像或昵称进入，返回时换台回 `/explore`。两者都只读 ClientPool。`/staff` 是参与项目的人的留言（CH. Staff），从 Behind 页左上角的“D”按钮进入，返回时换台回 `/behind`；内容写死在前端，不读任何接口。
 - `/explore/cancelSubmission` 是挂载在 Explore 页面上的固定全屏取消投稿覆盖层，不会卸载底层 Explore；进入和返回 Explore 时复用 `ChannelTransition` 播放 CRT 换台特效。旧 `/cancelSubmission` 与 `/removingSubmission` 会重定向到这里。
-- 图片分三类：`source` 原图、`optimized` 全尺寸 SDR/HDR AVIF、`thumb` SDR AVIF 缩略图；相片 optimized 固定为 `-sdr.avif`，HDR source 额外有 `-hdr.avif`，thumb 为无后缀 `.avif`；头像 thumb 为 `.avif`。前后端的图片处理和 HDR 实现见 [images.md](images.md#hdr)。
+- 图片分三类：`source` 原图、`optimized` 全尺寸 SDR/HDR AVIF、`thumb` SDR AVIF 缩略图和 PNG 微型预览。受理、图片调度和 HDR 实现见 [images.md](images.md)。
 - 后台保持轻依赖和工具化，不套用公开页视觉风格。
 - 后端通过 dispatch action 执行业务，admin action 只能从 admin 路由调用。
 - storage 是单实例 JSON + 图片池；同一 storage 只允许一个进程写。
@@ -145,7 +147,8 @@ Node HTTP Server
 |---|---|
 | [README.md](../README.md) | 项目入口、快速开始 |
 | [docs/introduction.md](introduction.md) | 项目结构、架构、技术栈、文档索引 |
-| [docs/configure.md](configure.md) | 环境、安装、命令、环境变量、instance 配置、缓存、部署 |
+| [docs/configure.md](configure.md) | 环境、安装、命令、环境变量、instance 配置、缓存 |
+| [docs/deploy.md](deploy.md) | GitHub Actions 镜像发布、服务器部署、数据迁移、nginx、升级和回滚 |
 | [docs/api.md](api.md) | HTTP 接口、dispatch action、上传和错误码 |
 | [docs/auth.md](auth.md) | 后台登录、JWT、权限边界 |
 | [docs/troubleshooting.md](troubleshooting.md) | 常见问题排查 |

@@ -15,7 +15,6 @@ import {
 import {
   avatarThumbFilename,
   formatFromFilename,
-  isSafeFilename,
   legacyPhotoVariantFilename,
   legacyUnversionedPhotoFilenames,
   photoThumbFilename,
@@ -27,22 +26,16 @@ import { type PhotoDraft } from '../core/Photo'
 import { type Pool } from '../core/Pool'
 import { type InstanceConfig } from '../config/instance'
 import { type Storage } from '../storage'
-import { fileExists } from '../storage/fs'
+import { ensureDir, fileExists } from '../storage/fs'
 import { type Logger } from '../logger'
 import {
   assertDerivableImage,
   readImageInfo,
-  writeAvatarThumbImage,
-  writeOptimizedImage,
-  writePhotoThumbImage,
   type ImageInfo,
 } from '../storage/image'
-import {
-  detectHdrSource,
-  writeHdrOptimizedImage,
-} from '../storage/hdr'
-import { writeHeicSdrPng } from '../storage/heic-hdr'
+import type { ImageTask } from './image-process'
 import { CreateImageSequence } from './image-sequence'
+import { previewFromThumb, savePreview, removePreview, type PreviewInput } from './photo-preview'
 
 export const TEMP_IMAGE_TTL_MS = 24 * 60 * 60 * 1000
 export const TEMP_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000
@@ -68,6 +61,10 @@ export type PreparedPhoto = PhotoDraft & {
   discard(): Promise<void>
 }
 
+export type PreparedPhotoReplacement =
+  | { same_content: true; old_src: string; discard(): Promise<void> }
+  | { same_content: false; old_src: string; draft: PhotoDraft; marker: string; discard(): Promise<void> }
+
 export type PreparedAvatar = {
   member_id: MemberID
   avatar_src: string
@@ -75,6 +72,29 @@ export type PreparedAvatar = {
 }
 
 export type ImagePipeline = {
+  sequence: ReturnType<typeof CreateImageSequence>
+  receivePhoto(input: {
+    gallery_id: GalleryID
+    photo_id: PhotoID
+    temp_id: string
+    desc: string
+    member_id: MemberID
+    preview?: PreviewInput
+  }): Promise<PreparedPhoto>
+  receiveReplacement(input: {
+    gallery_id: GalleryID
+    photo_id: PhotoID
+    temp_id: string
+    desc: string
+    index: number
+    member_id: MemberID
+    old_src: string
+    old_preview_url: string | null
+    preview?: PreviewInput
+  }): Promise<PreparedPhotoReplacement>
+  recoverReceipts(pool: Pool): Promise<void>
+  finishReceipt(src: string): Promise<void>
+  finishReplacement(pool: Pool, new_src: string): Promise<void>
   storeTempImage(input: {
     stream: Readable
     temp_id: string
@@ -94,6 +114,7 @@ export type ImagePipeline = {
     temp_id: string
   }): Promise<PreparedAvatar>
   refreshThumb(source_filename: string): Promise<boolean>
+  preview(photo_id: PhotoID, src: string): Promise<Awaited<ReturnType<typeof previewFromThumb>> | undefined>
   refreshAvatar(source_filename: string): Promise<void>
   collectGarbage(prev: Pool, next: Pool): Promise<void>
   cleanupStaleTemps(): Promise<void>
@@ -104,6 +125,8 @@ type TempMetadata = {
   crc32: number
   format: string
   size: number
+  width: number
+  height: number
 }
 
 function sourceNamesOfPool(pool: Pool): Set<string> {
@@ -112,6 +135,16 @@ function sourceNamesOfPool(pool: Pool): Set<string> {
     gallery.photos.forEach((photo) => used.add(photo.src))
   })
   pool.members.forEach((member) => used.add(member.avatar_src))
+  return used
+}
+
+function previewUrlsOfPool(pool: Pool): Set<string> {
+  const used = new Set<string>()
+  pool.galleries.forEach((gallery) => {
+    gallery.photos.forEach((photo) => {
+      if (photo.preview_url) used.add(photo.preview_url)
+    })
+  })
   return used
 }
 
@@ -126,7 +159,7 @@ export function createImagePipeline(options: {
   const now = options.now ?? Date.now
   const cleanup_interval_ms = options.cleanup_interval_ms ?? TEMP_CLEANUP_INTERVAL_MS
   const temp_metadata = new Map<string, TempMetadata>()
-  const imageSequence = CreateImageSequence()
+  const imageSequence = CreateImageSequence(logger)
   let closing = false
   let cleanup_promise: Promise<void> | null = null
 
@@ -164,6 +197,8 @@ export function createImagePipeline(options: {
         crc32,
         format: info.format,
         size: stat.size,
+        width: info.width,
+        height: info.height,
       })
       return {
         temp_id: input.temp_id,
@@ -199,10 +234,8 @@ export function createImagePipeline(options: {
         await fs.rm(storage.imagePath(kind, old_avif_variant), { force: true })
       }
     }
-    const legacy_names = kind === 'optimized'
-      ? legacyUnversionedPhotoFilenames(source_filename)
-      : legacyUnversionedPhotoFilenames(source_filename)
-          .filter(name => name !== photoThumbFilename(source_filename))
+    const legacy_names = legacyUnversionedPhotoFilenames(source_filename)
+      .filter(name => kind !== 'thumb' || name !== photoThumbFilename(source_filename))
     for (const legacy_name of legacy_names) {
       await fs.rm(storage.imagePath(kind, legacy_name), { force: true })
     }
@@ -213,7 +246,6 @@ export function createImagePipeline(options: {
     format: string
     crc32: number
     prefix: string
-    thumb_size: number
     kind: 'photo' | 'avatar'
   }): Promise<PreparedImage> {
     const temp_path = storage.tempPath(input.temp_filename)
@@ -222,7 +254,6 @@ export function createImagePipeline(options: {
     const source_existed = await fileExists(source_path)
     let source_created = false
     let hdr_created = false
-    let heic_png: string | null = null
     let discarded = false
 
     type DerivedFile = {
@@ -270,17 +301,6 @@ export function createImagePipeline(options: {
         ? await readImageInfo(source_path)
         : await readImageInfo(temp_path)
 
-      let decode_path = source_path
-      if (source_info.format === 'heic') {
-        heic_png = storage.tempPath(`${uuidv7()}.png`)
-        await writeHeicSdrPng({
-          source_path,
-          output_path: heic_png,
-          temp_dir: storage.paths.temp,
-        })
-        decode_path = heic_png
-      }
-
       if (input.kind === 'photo') {
         const target = storage.imagePath(
           'optimized',
@@ -317,37 +337,8 @@ export function createImagePipeline(options: {
           continue
         }
         file.created = true
-        const staging = storage.tempPath(`${uuidv7()}.avif`)
-        try {
-          if (file.kind === 'optimized') {
-            await writeOptimizedImage({
-              input_path: decode_path,
-              output_path: staging,
-              max_dimension: getConfig().max_image_dimension,
-              quality: getConfig().avif_source_quality,
-              effort: getConfig().image_processing_effort,
-            })
-          } else if (input.kind === 'photo') {
-            await writePhotoThumbImage({
-              input_path: decode_path,
-              output_path: staging,
-              size: input.thumb_size,
-              quality: getConfig().image_thumb_quality,
-              effort: getConfig().image_processing_effort,
-            })
-          } else {
-            await writeAvatarThumbImage({
-              input_path: decode_path,
-              output_path: staging,
-              size: input.thumb_size,
-              quality: getConfig().image_thumb_quality,
-              effort: getConfig().image_processing_effort,
-            })
-          }
-          await fs.rename(staging, file.path)
-        } finally {
-          await fs.rm(staging, { force: true })
-        }
+        const stage = file.kind === 'optimized' ? 'sdr' : input.kind === 'photo' ? 'thumb' : 'avatar'
+        await convert(source_filename, source_info.format, stage, file.path)
       }
 
       let has_hdr_optimized = false
@@ -362,54 +353,10 @@ export function createImagePipeline(options: {
           'optimized',
           photoVariantFilename(source_filename, 'hdr'),
         )
-        let hdr_source = false
-        let hdr_detection_failed = false
-        try {
-          hdr_source = (await detectHdrSource(source_path, source_info.format, storage.paths.temp)) !== null
-        } catch (error) {
-          hdr_detection_failed = true
-          logger?.warn('HDR source detection failed', {
-            source: source_filename,
-            error: error instanceof Error ? error.message : String(error),
-          })
-        }
-
-        if (hdr_source) {
-          has_hdr_optimized = await fileExists(hdr_path)
-          if (!has_hdr_optimized) {
-            const staging = storage.tempPath(`${uuidv7()}.avif`)
-            hdr_created = true
-            try {
-              const written = await writeHdrOptimizedImage({
-                source_path,
-                output_path: staging,
-                format: source_info.format,
-                temp_dir: storage.paths.temp,
-                max_dimension: getConfig().max_image_dimension,
-                quality: getConfig().avif_source_quality,
-                effort: getConfig().image_processing_effort,
-              })
-              if (written) {
-                await fs.rename(staging, hdr_path)
-                has_hdr_optimized = true
-              } else {
-                has_hdr_optimized = await fileExists(hdr_path)
-              }
-            } catch (error) {
-              logger?.warn('HDR optimized generation failed', {
-                source: source_filename,
-                error: error instanceof Error ? error.message : String(error),
-              })
-              has_hdr_optimized = await fileExists(hdr_path)
-            } finally {
-              await fs.rm(staging, { force: true })
-            }
-          }
-        } else if (!hdr_detection_failed) {
-          await fs.rm(hdr_path, { force: true })
-          has_hdr_optimized = false
-        } else {
-          has_hdr_optimized = await fileExists(hdr_path)
+        has_hdr_optimized = await fileExists(hdr_path)
+        if (!has_hdr_optimized) {
+          has_hdr_optimized = await refreshHdr(source_filename, source_info.format)
+          hdr_created = has_hdr_optimized
         }
 
         await fs.rm(storage.imagePath('thumb', photoVariantFilename(source_filename, 'hdr')), {
@@ -429,10 +376,6 @@ export function createImagePipeline(options: {
     } catch (error) {
       await discard()
       throw error
-    } finally {
-      if (heic_png !== null) {
-        await fs.rm(heic_png, { force: true })
-      }
     }
   }
 
@@ -443,11 +386,12 @@ export function createImagePipeline(options: {
     if (!isUuidV7(temp_id)) {
       throw badRequest('临时图片不存在或已过期')
     }
-    const meta = temp_metadata.get(temp_id)
     const temp_filename = await storage.findTempFile(temp_id)
+    const meta = temp_metadata.get(temp_id)
     if (meta === undefined || temp_filename === null) {
       throw badRequest('临时图片不存在或已过期')
     }
+    temp_metadata.delete(temp_id)
     return { meta, temp_filename }
   }
 
@@ -455,6 +399,181 @@ export function createImagePipeline(options: {
     temp_metadata.delete(temp_id)
     await storage.removeTemp(temp_filename)
   }
+
+  // 原图先于 gallery JSON 落盘。只回收有明确接收标记的文件，不能扫描删除其他孤立原图。
+  const receipts = path.join(storage.paths.root, 'pending-receipts')
+  const replacements = path.join(storage.paths.root, 'pending-replacements')
+  async function finishReceipt(src: string): Promise<void> {
+    await fs.rm(path.join(receipts, src), { force: true })
+  }
+
+  function replacementMarkerPath(new_src: string): string {
+    return path.join(replacements, `${new_src}.json`)
+  }
+
+  // 旧图不能在新原图真正落盘前删除。替换标记让崩溃后的启动能按当前 Pool 判断：
+  // 旧 source 已不再被引用就清理旧图；仍被引用（提交未发生）就只移除标记，保持旧图完整。
+  async function cleanupReplacement(marker_path: string, pool: Pool): Promise<void> {
+    let raw: string
+    try {
+      raw = await fs.readFile(marker_path, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw error
+    }
+    let marker: { old_source?: unknown; old_preview_url?: unknown }
+    try {
+      marker = JSON.parse(raw) as { old_source?: unknown; old_preview_url?: unknown }
+    } catch (error) {
+      throw new Error(`替换标记损坏: ${marker_path}`, { cause: error })
+    }
+    if (typeof marker.old_source === 'string' && !sourceNamesOfPool(pool).has(marker.old_source)) {
+      await storage.removeImage(marker.old_source)
+    }
+    if (typeof marker.old_preview_url === 'string' &&
+        !previewUrlsOfPool(pool).has(marker.old_preview_url)) {
+      await removePreview(storage, marker.old_preview_url)
+    }
+    await fs.rm(marker_path, { force: true })
+  }
+
+  async function finishReplacement(pool: Pool, new_src: string): Promise<void> {
+    if (!/^photo-\d+-\d+-[a-f0-9]{8}\.[a-z]+$/.test(new_src)) return
+    await cleanupReplacement(replacementMarkerPath(new_src), pool)
+  }
+
+  async function recoverReceipts(pool: Pool): Promise<void> {
+    await ensureDir(receipts)
+    const used = sourceNamesOfPool(pool)
+    for (const src of await fs.readdir(receipts)) {
+      if (!/^photo-\d+-\d+-[a-f0-9]{8}\.[a-z]+$/.test(src)) {
+        continue
+      }
+      if (!used.has(src)) {
+        await storage.removeImage(src)
+        await removePreview(storage, await fs.readFile(path.join(receipts, src), 'utf8'))
+      }
+      await finishReceipt(src)
+    }
+    await ensureDir(replacements)
+    for (const name of await fs.readdir(replacements)) {
+      if (!name.endsWith('.json')) continue
+      await cleanupReplacement(path.join(replacements, name), pool)
+    }
+  }
+
+  const receivePhoto: ImagePipeline['receivePhoto'] = async input => {
+    const { meta, temp_filename } = await loadTemp(input.temp_id)
+    const src = `photo-${input.gallery_id}-${input.photo_id}-${crc32ToHex(meta.crc32)}.${meta.format}`
+    const source = storage.imagePath('source', src)
+    let created = false
+    let preview_url: string | undefined
+    const discard = async () => {
+      if (created) {
+        await fs.rm(source, { force: true })
+      }
+      if (preview_url) {
+        await removePreview(storage, preview_url)
+      }
+      await finishReceipt(src)
+    }
+    try {
+      assertDerivableImage(meta, getConfig())
+      const preview = input.preview ? await savePreview(storage, input.photo_id, input.preview) : undefined
+      preview_url = preview?.preview_url
+      await fs.writeFile(path.join(receipts, src), preview_url ?? '', { flag: 'wx', mode: 0o600 })
+      // 同一 storage 内建立硬链接，避免读回或复制整张照片。
+      await fs.link(storage.tempPath(temp_filename), source)
+      created = true
+      const handle = await fs.open(source, 'r')
+      try {
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
+      return {
+        id: input.photo_id, member_id: input.member_id, desc: input.desc, index: 0,
+        src, width: meta.width, height: meta.height, has_hdr_optimized: false,
+        processing_status: 'RECEIVED', ...preview, discard,
+      }
+    } catch (error) {
+      await discard()
+      throw error
+    } finally {
+      await discardTemp(input.temp_id, temp_filename)
+    }
+  }
+
+  const receiveReplacement: ImagePipeline['receiveReplacement'] = async input => {
+    const { meta, temp_filename } = await loadTemp(input.temp_id)
+    const src = `photo-${input.gallery_id}-${input.photo_id}-${crc32ToHex(meta.crc32)}.${meta.format}`
+    const source = storage.imagePath('source', src)
+    let created = false
+    let preview_url: string | undefined
+    let marker_path: string | undefined
+    const discard = async () => {
+      if (created) {
+        await fs.rm(source, { force: true })
+      }
+      if (preview_url && preview_url !== input.old_preview_url) {
+        await removePreview(storage, preview_url)
+      }
+      await finishReceipt(src)
+      if (marker_path !== undefined) {
+        await fs.rm(marker_path, { force: true })
+      }
+    }
+    try {
+      assertDerivableImage(meta, getConfig())
+      // 同一份字节重新上传：图片本身没有变化，不重建也不重置处理状态。
+      if (src === input.old_src) {
+        return { same_content: true, old_src: input.old_src, discard: async () => {} }
+      }
+      const preview = input.preview ? await savePreview(storage, input.photo_id, input.preview) : undefined
+      preview_url = preview?.preview_url
+      await fs.writeFile(path.join(receipts, src), preview_url ?? '', { flag: 'wx', mode: 0o600 })
+      await ensureDir(replacements)
+      marker_path = replacementMarkerPath(src)
+      await fs.writeFile(marker_path, JSON.stringify({
+        old_source: input.old_src,
+        old_preview_url: input.old_preview_url,
+      }), { flag: 'wx', mode: 0o600 })
+      // 同一 storage 内建立硬链接，避免读回或复制整张照片。
+      await fs.link(storage.tempPath(temp_filename), source)
+      created = true
+      const handle = await fs.open(source, 'r')
+      try {
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
+      return {
+        same_content: false,
+        old_src: input.old_src,
+        draft: {
+          id: input.photo_id, member_id: input.member_id, desc: input.desc, index: input.index,
+          src, width: meta.width, height: meta.height, has_hdr_optimized: false,
+          processing_status: 'RECEIVED', processing_failures: 0,
+          average_color: preview?.average_color ?? null,
+          preview_url: preview?.preview_url ?? null,
+        },
+        marker: marker_path,
+        discard,
+      }
+    } catch (error) {
+      await discard()
+      throw error
+    } finally {
+      await discardTemp(input.temp_id, temp_filename)
+    }
+  }
+
+  const preview: ImagePipeline['preview'] = (id, src) => imageSequence(
+    () => previewFromThumb(storage, id, storage.imagePath('thumb', photoThumbFilename(src))),
+  ).catch(error => {
+    logger?.warn('preview unavailable', { photo_id: id, error: String(error) })
+    return undefined
+  })
 
   async function preparePhoto(input: {
     gallery_id: GalleryID
@@ -466,15 +585,16 @@ export function createImagePipeline(options: {
   }): Promise<PreparedPhoto> {
     const { meta, temp_filename } = await loadTemp(input.temp_id)
     try {
-      const prepared = await imageSequence(() => prepareImage({
+      const prepared = await prepareImage({
         temp_filename,
         format: meta.format,
         crc32: meta.crc32,
         prefix: `photo-${input.gallery_id}-${input.photo_id}`,
-        thumb_size: getConfig().image_thumb_size,
         kind: 'photo',
-      }))
+      })
+      const sample = await preview(input.photo_id, prepared.src)
       return {
+        ...sample,
         id: input.photo_id,
         index: input.index,
         desc: input.desc,
@@ -483,7 +603,12 @@ export function createImagePipeline(options: {
         height: prepared.height,
         has_hdr_optimized: prepared.has_hdr_optimized,
         member_id: input.member_id,
-        discard: prepared.discard,
+        discard: async () => {
+          await prepared.discard()
+          if (sample && !await fileExists(storage.imagePath('source', prepared.src))) {
+            await removePreview(storage, sample.preview_url)
+          }
+        },
       }
     } finally {
       await discardTemp(input.temp_id, temp_filename)
@@ -496,14 +621,13 @@ export function createImagePipeline(options: {
   }): Promise<PreparedAvatar> {
     const { meta, temp_filename } = await loadTemp(input.temp_id)
     try {
-      const prepared = await imageSequence(() => prepareImage({
+      const prepared = await prepareImage({
         temp_filename,
         format: meta.format,
         crc32: meta.crc32,
         prefix: `avatar-${Number(input.member_id)}`,
-        thumb_size: getConfig().avatar_thumb_size,
         kind: 'avatar',
-      }))
+      })
       return {
         member_id: input.member_id,
         avatar_src: prepared.src,
@@ -514,154 +638,54 @@ export function createImagePipeline(options: {
     }
   }
 
-  async function refreshThumbFile(
-    source_filename: string,
-    thumb_name: string,
-    size: number,
-    variant: 'sdr' | 'hdr',
-    kind: 'photo' | 'avatar',
-    input_path?: string,
-  ): Promise<void> {
-    if (!isSafeFilename(source_filename)) {
-      throw badRequest('非法的图片文件名')
-    }
-
-    const source_path = input_path ?? storage.imagePath('source', source_filename)
-    const thumb_path = storage.imagePath('thumb', thumb_name)
-    const temp_path = storage.tempPath(`${uuidv7()}.avif`)
-
-    try {
-      const quality = getConfig().image_thumb_quality
-      const effort = getConfig().image_processing_effort
-      if (kind === 'photo') {
-        await writePhotoThumbImage({ input_path: source_path, output_path: temp_path, size, quality, effort })
-      } else {
-        await writeAvatarThumbImage({ input_path: source_path, output_path: temp_path, size, quality, effort })
-      }
-      await fs.rename(temp_path, thumb_path)
-      if (kind === 'photo') {
-        await cleanupLegacyPhotoVariants(source_filename, 'thumb', variant)
-      }
-    } catch (error) {
-      await fs.rm(temp_path, { force: true })
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw notFound('原图不存在')
-      }
-      throw error
-    }
-  }
-
-  async function refreshOptimizedFile(
-    source_filename: string,
-    variant: 'sdr' | 'hdr',
-    input_path?: string,
-  ): Promise<void> {
-    if (!isSafeFilename(source_filename)) {
-      throw badRequest('非法的图片文件名')
-    }
-
-    const source_path = input_path ?? storage.imagePath('source', source_filename)
-    const optimized_path = storage.imagePath(
-      'optimized',
-      photoVariantFilename(source_filename, variant),
-    )
-    const staging = storage.tempPath(`${uuidv7()}.avif`)
-
-    try {
-      await writeOptimizedImage({
-        input_path: source_path,
-        output_path: staging,
-        max_dimension: getConfig().max_image_dimension,
-        quality: getConfig().avif_source_quality,
-        effort: getConfig().image_processing_effort,
-      })
-      await fs.rename(staging, optimized_path)
-      await cleanupLegacyPhotoVariants(source_filename, 'optimized', variant)
-    } catch (error) {
-      await fs.rm(staging, { force: true })
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw notFound('原图不存在')
-      }
-      throw error
-    }
-  }
-
-  async function refreshThumb(source_filename: string): Promise<boolean> {
+  async function convert(
+    source_filename: string, format: ImageInfo['format'], stage: ImageTask['stage'], target: string,
+  ): Promise<boolean> {
     const source_path = storage.imagePath('source', source_filename)
+    const staging = storage.tempPath(`${uuidv7()}.avif`)
+    try {
+      const written = await imageSequence.run({
+        stage, source_path, output_path: staging, temp_dir: storage.paths.temp, format, config: getConfig(),
+      }, 3)
+      if (!await fileExists(source_path)) {
+        throw notFound('原图不存在')
+      }
+      if (written) {
+        await fs.rename(staging, target)
+      }
+      return written
+    } finally {
+      await fs.rm(staging, { force: true })
+    }
+  }
+
+  async function refreshHdr(source_filename: string, format: ImageInfo['format']): Promise<boolean> {
     const hdr_path = storage.imagePath(
       'optimized',
       photoVariantFilename(source_filename, 'hdr'),
     )
-    const staging = storage.tempPath(`${uuidv7()}.avif`)
-    let heic_png: string | null = null
-    let has_hdr = false
-
-    const info = await readImageInfo(source_path)
     try {
-      let decode_path = source_path
-      if (info.format === 'heic') {
-        heic_png = storage.tempPath(`${uuidv7()}.png`)
-        await writeHeicSdrPng({
-          source_path,
-          output_path: heic_png,
-          temp_dir: storage.paths.temp,
-        })
-        decode_path = heic_png
-      }
-      await refreshOptimizedFile(source_filename, 'sdr', decode_path)
-      await refreshThumbFile(
-        source_filename,
-        photoThumbFilename(source_filename),
-        getConfig().image_thumb_size,
-        'sdr',
-        'photo',
-        decode_path,
-      )
-    } finally {
-      if (heic_png !== null) {
-        await fs.rm(heic_png, { force: true })
-      }
-    }
-
-    try {
-      const hdr_source = await detectHdrSource(source_path, info.format, storage.paths.temp)
-      if (hdr_source !== null) {
-        try {
-          const written = await writeHdrOptimizedImage({
-            source_path,
-            output_path: staging,
-            format: info.format,
-            temp_dir: storage.paths.temp,
-            max_dimension: getConfig().max_image_dimension,
-            quality: getConfig().avif_source_quality,
-            effort: getConfig().image_processing_effort,
-          })
-          if (written) {
-            await fs.rename(staging, hdr_path)
-            has_hdr = true
-          } else {
-            has_hdr = await fileExists(hdr_path)
-          }
-        } catch (error) {
-          logger?.warn('HDR optimized regeneration failed; keeping existing file', {
-            source: source_filename,
-            error: error instanceof Error ? error.message : String(error),
-          })
-          has_hdr = await fileExists(hdr_path)
-        }
-      } else {
+      const written = await convert(source_filename, format, 'hdr', hdr_path)
+      if (!written) {
         await fs.rm(hdr_path, { force: true })
       }
+      return written
     } catch (error) {
-      logger?.warn('HDR source detection failed during refresh', {
+      logger?.warn('HDR optimized generation failed; keeping existing file', {
         source: source_filename,
         error: error instanceof Error ? error.message : String(error),
       })
-      has_hdr = await fileExists(hdr_path)
-    } finally {
-      await fs.rm(staging, { force: true })
+      return fileExists(hdr_path)
     }
+  }
 
+  async function refreshThumb(source_filename: string): Promise<boolean> {
+    const { format } = await readImageInfo(storage.imagePath('source', source_filename))
+    await convert(source_filename, format, 'sdr', storage.imagePath('optimized', photoVariantFilename(source_filename, 'sdr')))
+    await cleanupLegacyPhotoVariants(source_filename, 'optimized', 'sdr')
+    await convert(source_filename, format, 'thumb', storage.imagePath('thumb', photoThumbFilename(source_filename)))
+    await cleanupLegacyPhotoVariants(source_filename, 'thumb', 'sdr')
+    const has_hdr = await refreshHdr(source_filename, format)
     await fs.rm(storage.imagePath('thumb', photoVariantFilename(source_filename, 'hdr')), {
       force: true,
     })
@@ -672,32 +696,8 @@ export function createImagePipeline(options: {
 
   async function refreshAvatar(source_filename: string): Promise<void> {
     const source_path = storage.imagePath('source', source_filename)
-    let heic_png: string | null = null
-    try {
-      const info = await readImageInfo(source_path)
-      let decode_path = source_path
-      if (info.format === 'heic') {
-        heic_png = storage.tempPath(`${uuidv7()}.png`)
-        await writeHeicSdrPng({
-          source_path,
-          output_path: heic_png,
-          temp_dir: storage.paths.temp,
-        })
-        decode_path = heic_png
-      }
-      await refreshThumbFile(
-        source_filename,
-        avatarThumbFilename(source_filename),
-        getConfig().avatar_thumb_size,
-        'sdr',
-        'avatar',
-        decode_path,
-      )
-    } finally {
-      if (heic_png !== null) {
-        await fs.rm(heic_png, { force: true })
-      }
-    }
+    const { format } = await readImageInfo(source_path)
+    await convert(source_filename, format, 'avatar', storage.imagePath('thumb', avatarThumbFilename(source_filename)))
     if (source_filename !== avatarThumbFilename(source_filename)) {
       await fs.rm(storage.imagePath('thumb', source_filename), { force: true })
     }
@@ -709,6 +709,17 @@ export function createImagePipeline(options: {
     for (const source of prev_used) {
       if (!next_used.has(source)) {
         await storage.removeImage(source)
+      }
+    }
+    for (const gallery of prev.galleries.values()) {
+      const current = next.galleries.get(gallery.id)
+      if (gallery === current) {
+        continue
+      }
+      for (const photo of gallery.photos.values()) {
+        if (photo.preview_url && current?.photos.get(photo.id)?.preview_url !== photo.preview_url) {
+          await removePreview(storage, photo.preview_url)
+        }
       }
     }
   }
@@ -766,17 +777,25 @@ export function createImagePipeline(options: {
     }
     closing = true
     clearInterval(cleanup_timer)
+    await imageSequence.close()
     if (cleanup_promise !== null) {
       await cleanup_promise
     }
   }
 
   return {
+    sequence: imageSequence,
+    receivePhoto,
+    receiveReplacement,
+    finishReceipt,
+    finishReplacement,
+    recoverReceipts,
     storeTempImage,
     preparePhoto,
+    preview,
     prepareAvatar,
-    refreshThumb: source_filename => imageSequence(() => refreshThumb(source_filename)),
-    refreshAvatar: source_filename => imageSequence(() => refreshAvatar(source_filename)),
+    refreshThumb,
+    refreshAvatar,
     collectGarbage,
     cleanupStaleTemps,
     close,

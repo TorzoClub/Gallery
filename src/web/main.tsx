@@ -2,7 +2,7 @@ import React, { ReactNode, useEffect, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import './index.css'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
-import { OutterPromise } from 'vait'
+import { OuterPromise } from 'vait'
 
 import { appInitInfomation } from './HomeApp'
 import { acquireTabSlot } from './utils/tab-slot'
@@ -81,7 +81,7 @@ const build_description = import.meta.env.VITE_BUILD_DESCRIPTION
 
 function PictureTypeSupported(base64sample: string) {
   return () => {
-    const [res, rej, promise] = OutterPromise<boolean>()
+    const [res, rej, promise] = OuterPromise<boolean>()
 
     const image = new Image()
     image.onerror = () => rej(false)

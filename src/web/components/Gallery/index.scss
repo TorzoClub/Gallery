@@ -22,7 +22,7 @@ $enter-pause: 300ms;
 $enter-card: 900ms;
 
 /*
- * 贴纸胶带（三处共用：新投稿、复印后贴回、取消保存后贴回）。与 index.tsx 的 TAPE_* / HAND_* 一致：
+ * 贴纸胶带（新投稿、复印、取消保存、翻面和换带共用）。与 usePhotoPresence.ts 的 TAPE_* / HAND_* 一致：
  *   0–380ms       纸胶带从上方落下、贴平
  *   380–762ms     贴好后停 382ms
  *   762–982ms     🤚 出现在胶带左端：从下方 8px 上移、淡入
@@ -317,6 +317,136 @@ $magnet-drop: 220ms;
   &.with-magnet .photo-card-vote {
     animation: photo-card-magnet-drop $magnet-drop linear $tape-done both;
   }
+}
+
+/* 翻转的是整张纸，正反面各自保留原来的倾角。背面绝对定位，不参与瀑布流测高。 */
+@keyframes photo-card-turn {
+  0% {
+    transform: perspective(1000px) translateZ(0) rotateY(0);
+    animation-timing-function: ease-in;
+  }
+  50% {
+    transform: perspective(1000px) translateZ(36px) rotateY(90deg);
+    animation-timing-function: ease-out;
+  }
+  100% { transform: perspective(1000px) translateZ(0) rotateY(180deg); }
+}
+
+.photo-card-turn {
+  position: relative;
+  transform-style: preserve-3d;
+  pointer-events: none;
+
+  > .photo-card {
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+  }
+
+  .photo-card-tape { visibility: hidden; }
+
+  &.is-out, &.is-in {
+    animation: photo-card-turn var(--turn-time) both;
+  }
+
+  &.is-in { animation-direction: reverse; }
+
+  &.is-back {
+    transform: perspective(1000px) rotateY(180deg);
+
+    > .photo-card:not(.photo-card-back) { visibility: hidden; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &.is-out, &.is-in { animation: none; }
+  }
+}
+
+.photo-card.photo-card-back {
+  position: absolute;
+  inset: 0;
+  container-type: size;
+  background: linear-gradient(165deg, #faf8f0, #f2efe5);
+  color: #43594a;
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 6px;
+    border: 1px solid rgb(87 94 69 / 0.12);
+    border-radius: 2px;
+  }
+}
+
+.photo-card-back-note {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: min(12px, 4cqh);
+  text-align: center;
+  font: 500 clamp(11px, 7cqw, 18px)/1.4 var(--photo-card-hand);
+
+  > span:first-child {
+    max-width: calc(100% - 20px);
+    word-break: keep-all;
+    text-wrap: balance;
+  }
+}
+
+@keyframes photo-countdown-arc {
+  to { stroke-dashoffset: 1; }
+}
+
+@keyframes photo-countdown-number {
+  to { transform: translateY(-5em); }
+}
+
+.photo-card-countdown {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(40px, 24cqw, 34cqh);
+  aspect-ratio: 1;
+  color: #548167;
+
+  svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    transform: rotate(-90deg);
+  }
+
+  circle:first-child { opacity: 0.18; }
+  .countdown-arc { stroke-dasharray: 1; stroke-linecap: round; }
+
+  > span {
+    height: 1em;
+    overflow: hidden;
+    font: 500 min(15px, 10cqw, 16cqh)/1 ui-rounded, system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+
+    span { display: block; }
+  }
+}
+
+/* 翻到背面才起表。数字与圆环共享 CSS 时钟，翻回时不重新从 5 开始。 */
+.photo-card-turn.is-back {
+  .countdown-arc { animation: photo-countdown-arc var(--back-time) linear both; }
+  .photo-card-countdown > span span { animation: photo-countdown-number var(--back-time) steps(5, end) both; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .countdown-arc { animation-timing-function: steps(5, end); }
+  }
+}
+
+.photo-card-turn.is-in .photo-card-countdown {
+  .countdown-arc { stroke-dashoffset: 1; }
+  > span { visibility: hidden; }
 }
 
 @media (prefers-reduced-motion: reduce) {

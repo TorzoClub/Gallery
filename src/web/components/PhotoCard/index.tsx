@@ -1,10 +1,11 @@
-import { useRef, type CSSProperties, type ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
+import type { PhotoProcessing } from '@shared/photo-processing'
 import './index.scss'
 
 import { useQueueload } from 'utils/queue-load'
 import useHdrDisplay from 'hooks/useHdrDisplay'
 import { Magnet, MagnetSlot } from 'components/Magnet'
-import LoadFailure from './LoadFailure'
+import PhotoCover from './PhotoCover'
 import PhotoCardTape, { type TapeLoose } from './Tape'
 import { photoCardTapeHdr } from './hdr'
 import { photoCardBottomMin, photoCardCover, photoCardHasBottom } from './scatter'
@@ -26,6 +27,7 @@ export type PhotoCardPaperProps = {
   tape?: { x: number; rotate: number } | false
   /** 有 HDR optimized 且屏幕支持 HDR：纸胶带换成淡蓝的 HDR 斜向字样 */
   tapeHdr?: boolean
+  tapeProcessing?: boolean
   /** 纸胶带松动了：一端翘起，可以点；点下去就是撕下来 */
   tapeLoose?: TapeLoose
   /** 正在被复印：盖一层扫描光，见 Gallery 的 .photo-card-copying */
@@ -40,7 +42,7 @@ export type PhotoCardPaperProps = {
  * 拍立得的那张相纸：白边、阴影和倾斜。
  * PhotoCard 和投稿表单共用它，里面放 .cover-area 和 .bottom-area；纸胶带与 🤚 交给 Tape。
  */
-export function PhotoCardPaper({ id, className, width, frame, has_bottom, tilt, tape, tapeHdr = false, tapeLoose, copying = false, hand = false, style, children }: PhotoCardPaperProps) {
+export function PhotoCardPaper({ id, className, width, frame, has_bottom, tilt, tape, tapeHdr = false, tapeProcessing = false, tapeLoose, copying = false, hand = false, style, children }: PhotoCardPaperProps) {
   return (
     <div
       id={id}
@@ -56,6 +58,7 @@ export function PhotoCardPaper({ id, className, width, frame, has_bottom, tilt, 
         width={width}
         tape={tape}
         hdr={tapeHdr}
+        processing={tapeProcessing}
         loose={tapeLoose}
         hand={hand}
       />
@@ -112,6 +115,8 @@ export type Props = {
   /** 纸胶带的 translateX 百分比和倾角（度），由 getPhotoCardScatter 给出；不给就是居中、-3°；false 是不贴 */
   tape?: { x: number; rotate: number } | false
   tapeLoose?: TapeLoose
+  /** 换带时允许保留旧胶带直到撕完。 */
+  tapeProcessing?: boolean
   copying?: boolean
   hand?: boolean
 
@@ -120,29 +125,42 @@ export type Props = {
   hideMember: boolean
 
   name: string | null
-  photo: PhotoCardImage
+  photo: PhotoCardImage & PhotoProcessing
+  /** 仅新贴上墙的原件传入；从挂载到贴完胶带的时长。 */
+  developAfterMs?: number
+  /** 重连快照不补播、也不继续等待旧一轮的显影。 */
+  snapshotId?: number
   avatar: PhotoCardImage | null
   desc: string
 
   vote?: PhotoCardVote
 
   coverOverlay?: ReactNode
+  /** Admin 用带次数的红字失败提示时关闭公共失败标签，避免叠印。 */
+  showFailureLabel?: boolean
   onClickCover?(clickInfo: CoverClickEvent): void
+  onClickProcessing?(): void
   renderAvatar?(avatar: ReactNode): ReactNode
   renderName?(name: ReactNode): ReactNode
+}
+
+function AvatarImage({ src }: { src: string }) {
+  const [status, thumb] = useQueueload(src)
+  return (
+    <div className="avatar-inner" style={{
+      transform: status === 'LOADED' ? 'translateY(0px)' : 'translateY(-100%)',
+      backgroundImage: thumb ? `url(${thumb})` : undefined,
+    }} />
+  )
 }
 
 const PhotoCard = (props: Props) => {
   const { width, tilt, tape, tapeLoose, photo, hideMember, avatar, desc, style, vote, anchor = true } = props
 
-  const [thumb_status, thumb, retryLoadPhotoThumb] = useQueueload(photo.thumb)
-  const [avatar_status, avatarThumb] = useQueueload(avatar?.thumb)
   const hdr_display = useHdrDisplay()
 
-  const coverFrameEl = useRef<HTMLDivElement>(null)
-
-  const { frame, cover_width, cover_height, sideways } = photoCardCover(width, photo)
-  const rotate = tilt?.rotate ?? 0
+  const size = photoCardCover(width, photo)
+  const processing = (photo.processing_status ?? 'READY') !== 'READY'
   const tape_hdr = photoCardTapeHdr(photo.has_hdr_optimized, hdr_display)
 
   const show_desc = Boolean(desc.trim().length)
@@ -152,7 +170,7 @@ const PhotoCard = (props: Props) => {
 
   const avatar_node = (
     <div className="avatar">
-      <div className="avatar-inner" style={{ transform: avatar_status === 'LOADED' ? 'translateY(0px)' : 'translateY(-100%)', backgroundImage: `url(${avatarThumb})` }}></div>
+      {avatar?.thumb && <AvatarImage src={avatar.thumb} />}
     </div>
   )
   const name_node = (
@@ -165,55 +183,30 @@ const PhotoCard = (props: Props) => {
     <PhotoCardPaper
       id={anchor ? `photo-${props.id}` : undefined}
       width={width}
-      frame={frame}
+      frame={size.frame}
       has_bottom={has_bottom}
       tilt={tilt}
       tape={tape}
       tapeHdr={tape_hdr}
+      tapeProcessing={props.tapeProcessing ?? processing}
       tapeLoose={tapeLoose}
       copying={props.copying}
       hand={props.hand}
       style={style}
     >
-      <div
-        className="cover-area"
-        ref={coverFrameEl}
-        style={{ height: `${cover_height}px`, cursor: props.onClickCover === undefined ? 'default' : undefined }}
-        onClick={(e) => {
-          e.preventDefault()
-          if (thumb_status === 'FAILURE' || coverFrameEl.current === null) {
-            return
-          }
-          const el = coverFrameEl.current
-          // 卡片是斜的：getBoundingClientRect 是外接框。中心点不随旋转改变，宽高取未变换的布局尺寸
-          const rect = el.getBoundingClientRect()
-          // 横长图竖着贴：起点是那张躺着的原图（宽高对调、多转 90°），放大时一边转回横向一边放大，退出时倒回去
-          const w = sideways ? el.offsetHeight : el.offsetWidth
-          const h = sideways ? el.offsetWidth : el.offsetHeight
-          props.onClickCover?.({
-            from: {
-              width: w,
-              height: h,
-              left: rect.left + rect.width / 2 - w / 2,
-              top: rect.top + rect.height / 2 - h / 2,
-              rotate: rotate + (sideways ? 90 : 0),
-            },
-            thumbBlobUrl: thumb,
-          })
-        }}
-      >
-        <img
-          className={sideways ? 'cover cover-sideways' : 'cover'}
-          alt={[props.name, desc.trim()].filter(Boolean).join('：')}
-          src={thumb || undefined}
-          style={sideways
-            // 横长图：<img> 按原图方向排（宽高对调），转 90° 后正好填满竖着的 .cover-area
-            ? { opacity: thumb_status === 'LOADED' ? 1 : 0, width: `${cover_height}px`, height: `${cover_width}px` }
-            : { opacity: thumb_status === 'LOADED' ? 1 : 0 }}
-        />
-        {thumb_status === 'FAILURE' && <LoadFailure onClick={retryLoadPhotoThumb} />}
-        {props.coverOverlay}
-      </div>
+      <PhotoCover
+        size={size}
+        photo={photo}
+        processing={processing}
+        showFailureLabel={props.showFailureLabel}
+        alt={[props.name, desc.trim()].filter(Boolean).join('：')}
+        rotate={tilt?.rotate ?? 0}
+        developAfterMs={props.developAfterMs}
+        snapshotId={props.snapshotId}
+        onClickCover={props.onClickCover}
+        onClickProcessing={props.onClickProcessing}
+        coverOverlay={props.coverOverlay}
+      />
 
       {has_bottom && <div className={vote === undefined ? 'bottom-area' : 'bottom-area has-vote'} style={{ minHeight: `${photoCardBottomMin(width)}px` }}>
         {show_member && (

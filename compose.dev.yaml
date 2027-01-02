@@ -3,9 +3,16 @@ services:
     build:
       context: .
       target: dev
+    restart: no
+    image: torzo-gallery-dev
     init: true
     env_file:
       - .env.development
+    environment:
+      # macOS 上 Colima/Docker 的 bind mount 经常不把宿主机写入变成容器内 inotify 事件。
+      # tsx watch 和 Vite 都走 chokidar，打开轮询后才能看到文件修改。
+      CHOKIDAR_USEPOLLING: "true"
+      CHOKIDAR_INTERVAL: "300"
     ports:
       - "7001:7001"
     volumes:

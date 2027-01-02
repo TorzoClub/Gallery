@@ -7,39 +7,49 @@
 - 原图不动：`source` 保存上传时的原始字节，下载原图拿到的就是用户传上来的那个文件。后端所有处理只生成派生图，不回写原图。
 - 后端只管“够清晰、能编码”：生成 `optimized`（查看大图用）和 `thumb`（瀑布流用）两种 SDR AVIF，规则是固定的几条尺寸公式，不理解版面。
 - 前端只管“怎么摆”：拍立得的大小、倾角、横长图转 90° 竖贴、竖长卡片摆正，全部是前端按相片宽高和描述现场算出来的 CSS，不重新生成图片、不改 storage、不经过 canvas。
-- 两边唯一的契约是 storage 里记录的 `width` / `height`（已按 EXIF 方向摆正）。前端判断横竖、估算卡片高度都只看它，不读 EXIF、不量图片文件。
+- 排版只看 storage 里记录的 `width` / `height`（已按 EXIF 方向摆正），不等缩略图、不量图片文件。
 
 ```text
 上传 /upload-image
   │  读尺寸（按 EXIF 摆正），检查生成的图会不会超过 AVIF 上限 → 超过返回 400
   ▼
 temp/<uuidv7>.<format>
-  │  投稿 / 保存时 prepare
+  │  /explore 新投稿：acceptSubmission
+  │  /explore 换图：acceptSubmissionEdit（删除旧 source/派生/预览）
   ▼
-source/原图 ──► optimized/…-sdr.avif   长边 ≤ max_image_dimension，短边 ≥ 256
-           └─► thumb/….avif          宽 = image_thumb_size，短边 ≥ 256
-                │
-                ▼  前端
-            photoCardCover()   横长图（宽 ÷ 高 ≥ 2）→ 竖框，<img> 转 90°
-            estimatePhotoCardHeight()   相片 + 写字区（头像、描述行数）
-            getPhotoCardScatter()   大小、倾角（越竖长越正）、位移、防碰撞
+source/原图 + Photo 落盘 → RECEIVED，返回投稿结果
+  │  从原图生成 thumb/….avif
+  ▼
+THUMB_READY
+  │  从原图生成 optimized/…-sdr.avif，再按需生成 …-hdr.avif
+  ▼
+READY
 ```
 
 ## 后端：派生图
 
-代码在 `src/server/storage/image.ts`（尺寸公式、sharp 调用）和 `src/server/instance/prepare-photo.ts`（上传、生成、清理）。
+### 受理和预览
 
-### 全局串行
+`/upload-image` 只接收文件、写 temp、读元数据。`acceptSubmission` / `acceptSubmissionEdit` 校验后先保存原图，再写正式 Photo；两者都落盘才算成功，才推送和排队。上传和受理都不等转换队列。旧 `submitPhoto`、只改介绍的 `updateSubmission`、带图的旧 `updateSubmission` 和后台重建仍同步等结果。
 
-所有真正的图片转换共享一个实例级 `vait` `Sequence` 队列：同一时刻只处理一张照片/头像，而不是只保证单张照片内部串行。排队范围包括：
+换图受理成功时，Photo 的 `src`、宽高、描述（如有）、平均色/微型预览切换到新值，`processing_status` 重置为 `RECEIVED`、`processing_failures` 清零、`has_hdr_optimized` 置 false；旧 source、SDR/HDR、缩略图和旧微型预览立即清理，旧 URL 返回 404。新图与旧图字节相同时短路为无变化。旧图清理不保留回滚副本；清理中断由 `pending-replacements/` 在启动时补完，未提交的新图由 `pending-receipts/` 清理。
 
-- 投稿、后台新增/替换照片的 `prepareImage`
-- 后台“重新生成图片”的 `refreshThumb`
-- 头像的 `prepareAvatar` / `refreshAvatar`
+浏览器能预览时，选图后把画面等比缩到长边 16px，随受理请求带上 RGB 样本。服务端校验后计算平均色，微型预览单独存成 `thumb/preview-….png`，按内容版本强缓存。HEIC 等不能预览时直接省略；等真缩略图生成后再校正颜色和预览。历史相片从已有 thumb 低优先级补齐，不全量重编码。
 
-`/upload-image` 的 `storeTempImage` 只接收文件、写 temp、读 metadata，不做完整解码和 resize，因此不进入这个队列；它在图片转换排队时仍可继续接收上传。
+### 分阶段调度与恢复
 
-这样在低内存虚拟主机上不会出现多张 HEIC/HDR 同时解码、缩放和 avifenc 编码造成的内存峰值。代价是不同照片的转换会按 FIFO 排队，后来的请求需要等待前面的任务完成。
+同一实例同时只跑一个转换阶段，同级先进先出。新投稿和换图优先生成缩略图（P0），再生成 SDR（P1）、HDR（P2）；后台维护和历史补色排在最后（P3）。头像、换图和重建共用这份预算，不降低默认画质。
+
+- 新投稿和换图的耗时转换在子进程组里做，只写临时产物。主进程是唯一写者，发布前核对相片 ID、原图版本和任务代次；撤稿、换图或重建后，旧结果不能覆盖新数据。
+- 同一张相片在 PROCESSING 时再次换图，会按相片 key 主动取消旧的转换任务（包括正在跑的旧 P0，不等待自然结束），再从新原图排队 P0；取消和抢占都不算失败。其他相片的 P0 仍按同级 FIFO 排队。换图受理不会阻塞在旧任务上。
+- Linux 收到限时投稿意向时，可暂停低优先级进程组，未实际投稿就恢复。单条命令的 180 秒超时不计暂停时段。**暂停不释放内存**：目前无法确认限额内有足够余量，缩略图到来时先终止被抢占的进程组，确认退出再跑缩略图。之后只重做被中断的阶段，抢占不计失败。
+- 重启按 Photo 状态核验产物，给 `RECEIVED` / `THUMB_READY` 补缺失阶段。缩略图或 SDR 连续失败 3 次就停止自动重试，保留原稿和最后可用状态；公共页显示“啊哦，图片处理失败”，后台看 `processing_failures`，用“重新生成图片”重建，投稿期内也可再次换图。
+
+本地限额验证（Docker `--cpus=1 --memory=1g --memory-swap=1g`，默认画质）：
+
+- `test/integration/submission-processing.test.ts` 中 JPEG HDR 被 HEIC 新稿抢占，两次测得 `acceptSubmission` 分别为 4 ms、10 ms，容器峰值分别为 624 MiB、527 MiB（含 Vitest）。设置 `MEASURE_SUBMISSION=1` 可在 cgroup v2 下输出受理耗时、`memory.peak` 和执行顺序。
+- 单独运行编译后的 worker，按缩略图、SDR、HDR 顺序，`apple_gainmap_new.jpg` 各阶段为 0.73、1.41、0.73 秒，`iphone-hdr.heic` 为 1.85、9.48、6.80 秒。包含 worker 启动，不含排队。
+- 这里只测了仓库样图和本地进程内请求，不含文件上传、Cloudflare 或 VPS 网络。其他照片可能有更高的峰值；实际部署看 `image task completed` 中的 `stage`、`wait_ms` 和 `duration_ms`。
 
 ### 尺寸规则
 
@@ -85,9 +95,9 @@ optimized/photo-...-hdr.avif     HDR 全尺寸图，仅 HDR source
 - `src_optimized_hdr` 指向 `-hdr.avif`，没有时为 `null`
 - `thumb` / `thumb_url` 指向无后缀 SDR thumb
 - HDR 文件是**纯 10-bit HDR AVIF base**，不是 gain map 文件；SDR 和 HDR 是两个独立文件
-- 派生图 URL 继续带 `?v=<instance_hash>`
+- 派生图 URL 继续带 `?v=<instance_hash>`；hash 同时覆盖 instance_config、`AVIF_MAX_DIMENSION` 和 `MIN_DERIVED_SHORT_EDGE`
 
-`has_hdr_optimized` 是**持久化标志**：表示上一次 prepare / 后台重建时确认生成了 HDR optimized。它不是每次请求实时读盘检查。HDR 文件被手工删除时 API 仍可能是 `true`，详情加载失败会回退 SDR；后台“重新生成图片”会重新校正。
+`has_hdr_optimized` 是**持久化标志**：表示上一次生成或重建时确认有 HDR optimized。它不是每次请求实时读盘检查。HDR 文件被手工删除时 API 仍可能是 `true`，详情加载失败会回退 SDR；后台“重新生成图片”会重新校正。
 
 #### 判定与编码矩阵
 
@@ -132,7 +142,7 @@ HEIC 只支持 Apple 风格的 HDR gain map；没有该辅助图的 HEIC 只生�
 6. 读取输出 CICP，确认仍是 PQ/HLG
 7. 成功后才 rename 到 `optimized/...-hdr.avif`
 
-HDR 处理同样受全局图片串行队列和 360 秒请求上限影响；排队时间也算在请求等待里。
+新投稿在 HDR 排队前就已返回。同步操作的排队和编码时间仍算在普通 dispatch 的 360 秒客户端等待时间里。
 
 #### 失败与回退
 
@@ -153,9 +163,8 @@ HDR 处理同样受全局图片串行队列和 360 秒请求上限影响；排�
 - 已有相片需要在后台执行一次“重新生成图片”，才会生成 HDR 并更新 `has_hdr_optimized`
 - storage schema 不需要迁移
 
-#### 验证状态
+#### 既有 HDR 验证记录
 
-- Docker check：当前 241 个测试通过
 - iPhone：HDR 显示正常
 - SDR 显示器：回退 SDR 正常
 - MacBook XDR：HDR 显示正常
@@ -171,10 +180,10 @@ HDR 处理同样受全局图片串行队列和 360 秒请求上限影响；排�
 
 代码在 `src/web/components/PhotoCard/scatter.ts`（全部尺寸和摆放计算）、`PhotoCard/index.tsx`（渲染）、`Gallery/index.tsx`（瀑布流、撕胶带）、`Gallery/usePhotoPresence.ts`（相片贴上来 / 撕下去）。
 
-### 瀑布流只用 thumb
+### 瀑布流不加载大图
 
-- 卡片显示 `thumb`，经 `useQueueload` 排队加载。只有瀑布流里那一张挂 `id="photo-{id}"` 参与加载优先级，“你已经投稿了”、取消投稿页里重复出现的卡片不参与。
-- 点开大图时先用已经加载好的 thumb 撑住转场，入场动画结束后才解码、挂载 `optimized`（见 designs.md“查看大图”）。
+- 没有 `thumb` 时卡片用平均色和可选的微型预览占位，不请求空地址。缩略图可用后经 `useQueueload` 排队加载。只有瀑布流里那一张挂 `id="photo-{id}"` 参与加载优先级，“你已经投稿了”、取消投稿页里重复出现的卡片不参与。
+- 只在 `READY` 时打开大图，先用已经加载好的 thumb 撑住转场，入场动画结束后才解码、挂载 `optimized`（见 designs.md“查看大图”）。
 
 ### 横长图竖贴
 
@@ -218,7 +227,7 @@ HDR 处理同样受全局图片串行队列和 360 秒请求上限影响；排�
 
 ### 浏览器差异
 
-- 碎纸机：非 Safari 用 html-to-image 把整张卡片转成图片再切条；Safari（含 iOS 上所有浏览器，`utils/browser.ts` 的 `isWebKitSafari`）转出来是白的，回退为只碎单张 thumb。
+- 碎纸机：非 Safari 用 html-to-image 把整张卡片转成图片再切条；Safari（含 iOS 上所有浏览器，`utils/browser.ts` 的 `isWebKitSafari`）转出来是白的，直接用单张 thumb，没有时用本地预览或占位纹理。
 - 撕胶带下载原图：Chromium 在安全上下文里用 `showSaveFilePicker`，能知道用户点了“存储”还是“取消”；其他浏览器直接下载 `src_url`。见 designs.md“撕纸胶带”。
 - 查看大图的滚轮缩放：鼠标滚轮和 trackpad 双指滚动共用 `wheel` 事件，`gestures.ts` 的 `looksLikeMouseWheel()` 只能靠 `deltaMode`、`deltaX` 和 legacy `wheelDeltaY` 猜设备（有 `wheelDeltaY` 时以 `% 120 === 0` 视为鼠标档位），猜不到才用“整数且 ≥ 50px 的纵向 delta”兜底。这是启发式，不可能完全准确：平滑滚动的鼠标可能给出非 120 倍数的 `wheelDeltaY`，被当成 trackpad 去平移；trackpad 快速甩动也可能撞上大整数 delta 被当成缩放。要更确定就得改交互契约（例如要求按住修饰键才缩放），目前不这么做。
 

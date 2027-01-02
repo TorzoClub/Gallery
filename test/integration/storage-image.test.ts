@@ -39,6 +39,14 @@ async function context(): Promise<TestContext> {
   return active
 }
 
+// 图片响应必须消费 body：readImageStream 会先 fs.open，未消费的响应会让
+// FileHandle 留到 GC，Node 26 会因此报 unhandled error。
+async function readImageBody(response: Response): Promise<Buffer> {
+  const body = Buffer.from(await response.arrayBuffer())
+  expect(body.byteLength).toBeGreaterThan(0)
+  return body
+}
+
 const pixel_rotated_image_path = fileURLToPath(new URL('./test-pic.jpg', import.meta.url))
 
 async function makeExifOriented6Image(): Promise<string> {
@@ -248,6 +256,7 @@ describe('image flow', () => {
     const source_response = await ctx.app.request(`/images/source/${photo.src}`)
     expect(source_response.status).toBe(200)
     expect(source_response.headers.get('content-type')).toBe('image/png')
+    expect(source_response.headers.get('content-length')).toBe(String(image.byteLength))
     expect(source_response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
     expect(Buffer.from(await source_response.arrayBuffer())).toEqual(image)
 
@@ -255,6 +264,7 @@ describe('image flow', () => {
     const optimized_response = await ctx.app.request(optimized_url)
     expect(optimized_response.status).toBe(200)
     expect(optimized_response.headers.get('content-type')).toBe('image/avif')
+    expect(Number(optimized_response.headers.get('content-length'))).toBeGreaterThan(0)
     expect(optimized_response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
     const optimized_metadata = await sharp(Buffer.from(await optimized_response.arrayBuffer())).metadata()
     expect(optimized_metadata.format).toBe('heif')
@@ -267,7 +277,9 @@ describe('image flow', () => {
     const thumb_response = await ctx.app.request(`/images/thumb/${filenameFromUrl(photo.thumb as string)}`)
     expect(thumb_response.status).toBe(200)
     expect(thumb_response.headers.get('content-type')).toBe('image/avif')
+    expect(Number(thumb_response.headers.get('content-length'))).toBeGreaterThan(0)
     expect(thumb_response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    await readImageBody(thumb_response)
 
     const old_photo_base = source_name.slice(0, source_name.lastIndexOf('.'))
     const old_suffixed = `${old_photo_base}-sdr.png`
@@ -470,6 +482,7 @@ describe('image flow', () => {
     expect(sdr_thumb.status).toBe(200)
     expect(hdr_thumb.status).toBe(404)
     expect(sdr_thumb.headers.get('content-type')).toBe('image/avif')
+    await readImageBody(sdr_thumb)
 
     await fs.rm(ctx.storage.imagePath('optimized', variantName(photo_src, 'sdr')))
     await fs.rm(ctx.storage.imagePath('thumb', thumbName(photo_src)))
@@ -802,9 +815,11 @@ describe.skipIf(!heic_available)('HEIC image flow', () => {
     const source = await ctx.app.request(`/images/source/${photo.src}`)
     expect(source.status).toBe(200)
     expect(source.headers.get('content-type')).toBe('image/heic')
+    expect(await readImageBody(source)).toEqual(image)
     const thumb = await ctx.app.request(new URL(photo.thumb as string).pathname)
     expect(thumb.status).toBe(200)
     expect(thumb.headers.get('content-type')).toBe('image/avif')
+    await readImageBody(thumb)
   })
 })
 

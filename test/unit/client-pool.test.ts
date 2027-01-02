@@ -6,6 +6,7 @@ import {
   poolCreateGallery,
   poolCreateMember,
   poolSubmitVotes,
+  poolUpdatePhoto,
   type Pool,
 } from '../../src/server/core/Pool'
 import { toClientPool } from '../../src/server/instance/to-client-pool'
@@ -217,6 +218,51 @@ describe('memberBookFromPool', () => {
     expect(v.voteCount).toBe(1)
     expect(a.avatarUrl).toContain('images/thumb/')
     expect(book.submissions(a).every(p => p.srcUrl.includes('images/optimized/'))).toBe(true)
+  })
+
+  it('shows terminal failures and never exposes large images for unready notebook photos', () => {
+    let pool = makePool()
+    const author = addMember(pool, 20011)
+    pool = author.pool
+    const gallery = addGallery(pool, {
+      name: 'past',
+      event_start: new Date(past.getTime() - 2 * 24 * 60 * 60 * 1000),
+      submission_expire: new Date(past.getTime() - 24 * 60 * 60 * 1000),
+      event_end: new Date(past.getTime()),
+    })
+    pool = gallery.pool
+    const added = addPhoto(pool, gallery.gallery_id, author.member_id)
+    pool = added.pool
+    const urls = {
+      avatar: (m: any) => `images/thumb/${m.avatar_src}`,
+      thumb: (p: any) => `images/thumb/${p.src}`,
+      optimized: (p: any) => `images/optimized/${p.src}`,
+      optimizedHdr: (p: any) => `images/optimized/${p.src}-hdr`,
+    }
+    const failed = poolUpdatePhoto(pool, now, asGalleryID(gallery.gallery_id), asPhotoID(added.photo_id), {
+      processing_status: 'THUMB_READY', processing_failures: 3,
+    })
+    const book = memberBookFromPool(toClientPool(failed.pool, now, {
+      instance_hash: 'abc', app_startup_time: now.getTime(), version_time: 1,
+      build_date: '2026-06-01', git_hash: 'deadbeef',
+    }), urls)
+    const a = book.members.find(m => Number(m.id) === author.member_id)!
+    const failed_submission = book.submissions(a)[0]!
+    expect(failed_submission.processingLabel).toBe('啊哦，图片处理失败')
+    expect(failed_submission.thumbUrl).toContain('images/thumb/')
+    expect(failed_submission.srcUrl).toBe('')
+
+    const preparing = poolUpdatePhoto(failed.pool, now, asGalleryID(gallery.gallery_id), asPhotoID(added.photo_id), {
+      processing_status: 'RECEIVED', processing_failures: 0,
+    })
+    const preparing_book = memberBookFromPool(toClientPool(preparing.pool, now, {
+      instance_hash: 'abc', app_startup_time: now.getTime(), version_time: 1,
+      build_date: '2026-06-01', git_hash: 'deadbeef',
+    }), urls)
+    const preparing_submission = preparing_book.submissions(a)[0]!
+    expect(preparing_submission.processingLabel).toBe('正在准备中')
+    expect(preparing_submission.thumbUrl).toBe('')
+    expect(preparing_submission.srcUrl).toBe('')
   })
 })
 

@@ -31,8 +31,8 @@ export function uploadImage(
     xhr.timeout = 0
 
     xhr.upload.onprogress = event => {
-      if (event.lengthComputable && options.onProgress) {
-        options.onProgress(Math.round((event.loaded / event.total) * 100))
+      if (event.lengthComputable && event.total > 0 && options.onProgress) {
+        options.onProgress(Math.floor((event.loaded / event.total) * 100))
       }
     }
 

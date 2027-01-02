@@ -50,6 +50,9 @@ export type MemberCanDelete = (member: Member) => boolean;
 export interface MemberSubmission {
   id: number;
   thumbUrl: string;
+  previewUrl?: string | null;
+  averageColor?: string | null;
+  processingLabel?: string;
   /** optimized 全尺寸图，点开大图时用 */
   srcUrl: string;
   /** HDR optimized；没有时为空 */

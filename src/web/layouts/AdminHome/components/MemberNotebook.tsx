@@ -421,25 +421,25 @@ function jitter(id: number) {
   return ((id * 37) % 21 - 10) / 10
 }
 
-function Print({ photo, slot, onOpen }: {
+// 仅在缩略图已生成时挂载，不能把空地址交给图片队列。
+function PrintImage({ photo, rotate, onOpen }: {
   photo: MemberSubmission
-  slot: { rotate: number; drop: number }
+  rotate: number
   onOpen(input: DetailInput): void
 }) {
   const [status, url, retry] = useQueueload(photo.thumbUrl)
   const image_ref = useRef<HTMLImageElement>(null)
-  const rotate = slot.rotate + jitter(photo.id)
-  // 槽位是正方形；相片按自己的宽高比贴进去，长边顶满
-  const aspect = photo.width > 0 && photo.height > 0 ? photo.width / photo.height : 1
-  const size = aspect >= 1
-    ? { width: '100%', height: `${100 / aspect}%` }
-    : { width: `${100 * aspect}%`, height: '100%' }
+  if (status === 'FAILURE') {
+    return <button type="button" className={styles.printRetry} onClick={() => void retry()}>重试</button>
+  }
+  if (status !== 'LOADED' || !url) return null
+
+  const alt = photo.desc || photo.galleryName
+  if (!photo.srcUrl) return <img src={url} alt={alt} title={photo.processingLabel ?? '大图处理中'} />
 
   const open = () => {
     const image = image_ref.current
-    if (status !== 'LOADED' || image === null || url === '' || photo.srcUrl === '') {
-      return
-    }
+    if (image === null) return
     const rect = image.getBoundingClientRect()
     const width = image.offsetWidth
     const height = image.offsetHeight
@@ -453,11 +453,31 @@ function Print({ photo, slot, onOpen }: {
       },
       thumb: url,
       src: photo.srcUrl,
-      srcHdr: photo.srcHdrUrl ?? null,
+      srcHdr: photo.srcHdrUrl || null,
       width: photo.width,
       height: photo.height,
     })
   }
+
+  return (
+    <button type="button" className={styles.openPrint} aria-label={`查看大图：${alt}`} onClick={open}>
+      <img ref={image_ref} src={url} alt={alt} />
+    </button>
+  )
+}
+
+function Print({ photo, slot, onOpen }: {
+  photo: MemberSubmission
+  slot: { rotate: number; drop: number }
+  onOpen(input: DetailInput): void
+}) {
+  const rotate = slot.rotate + jitter(photo.id)
+  const preview_label = photo.processingLabel ?? '正在准备中'
+  // 槽位是正方形；相片按自己的宽高比贴进去，长边顶满
+  const aspect = photo.width > 0 && photo.height > 0 ? photo.width / photo.height : 1
+  const size = aspect >= 1
+    ? { width: '100%', height: `${100 / aspect}%` }
+    : { width: `${100 * aspect}%`, height: '100%' }
 
   return (
     <figure
@@ -467,19 +487,14 @@ function Print({ photo, slot, onOpen }: {
       <div className={styles.printBox}>
         <div className={styles.print} style={size}>
           <span className={styles.tape} aria-hidden />
-          {status === 'LOADED' && (
-            <button
-              type='button'
-              className={styles.openPrint}
-              aria-label={`查看大图：${photo.desc || photo.galleryName}`}
-              onClick={open}
-            >
-              <img ref={image_ref} src={url} alt={photo.desc || photo.galleryName} />
-            </button>
-          )}
-          {status === 'FAILURE' && (
-            <button type="button" className={styles.printRetry} onClick={() => void retry()}>重试</button>
-          )}
+          {photo.thumbUrl
+            ? <PrintImage photo={photo} rotate={rotate} onOpen={onOpen} />
+            : (
+              <span className={styles.printPreview} style={{ backgroundColor: photo.averageColor ?? undefined }}
+                role="img" aria-label={preview_label} title={preview_label}>
+                {photo.previewUrl && <img src={photo.previewUrl} alt="" />}
+              </span>
+            )}
         </div>
       </div>
       <figcaption className={styles.printCaption} title={photo.desc || undefined}>来自「{photo.galleryName}」</figcaption>
@@ -669,6 +684,7 @@ function DetailPage({ mode, member, canDelete, submissions, paging, draft, onDra
   const title = useFocusOnMount()
   const form_id = useId()
   const [busy, setBusy] = useState(false)
+  const [uploadLabel, setUploadLabel] = useState<string | null>(null)
   const total = submissions?.length ?? 0
 
   return (
@@ -691,7 +707,7 @@ function DetailPage({ mode, member, canDelete, submissions, paging, draft, onDra
             />
           )}
           <button type="submit" form={form_id} className={styles.saveButton} disabled={busy}>
-            {busy ? '保存中…' : mode === 'create' ? '创建成员' : '保存修改'}
+            {uploadLabel ?? (busy ? '保存中…' : mode === 'create' ? '创建成员' : '保存修改')}
           </button>
         </div>}
       </div>
@@ -707,7 +723,10 @@ function DetailPage({ mode, member, canDelete, submissions, paging, draft, onDra
             formId={form_id}
             draft={draft}
             onDraftChange={onDraftChange}
-            onBusyChange={setBusy}
+            onBusyChange={(saving, label) => {
+              setBusy(saving)
+              setUploadLabel(label)
+            }}
             onClose={onBack}
             onSaved={onSaved}
           />}

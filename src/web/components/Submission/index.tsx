@@ -5,10 +5,10 @@ import { create } from 'zustand'
 import { devtools, persist } from 'zustand/middleware'
 import type { GalleryView, PhotoView } from 'pool/view'
 import { init as initScript } from './scripts'
-import { Memo, Signal } from 'vait'
+import { Reference, Signal } from 'vait'
 import { playTextBlip } from '../../utils/text-audio'
 
-const [ getScriptID, setScriptID ] = Memo(0)
+const [ getScriptID, setScriptID ] = Reference.tuple(0)
 const generateScriptID = () => {
   setScriptID(getScriptID() + 1)
   return getScriptID()
@@ -75,6 +75,8 @@ export type Script = {
   show_select_timeout: number
   selects: Select[]
   instant?: boolean
+  /** 不套 ScriptPlayer，直接把 Content 放进投稿内容区。 */
+  bare?: boolean
 }
 
 type QQNum = string | null
@@ -447,7 +449,23 @@ function ScriptPlayer({ script, changeScript }: { script: Script; changeScript: 
   )
 }
 
+// 切到“大感谢”时表单会卸载，延迟上墙应当继续；整个投稿剧本离开时才提前放行。
+export const SubmissionLifetime = React.createContext<React.RefObject<AbortController> | null>(null)
+
 export default function Submission({ gallery }: { gallery: GalleryView }) {
+  const [lifetime] = useState(() => ({ current: new AbortController() }))
+  useEffect(() => {
+    function leave() {
+      lifetime.current.abort()
+      lifetime.current = new AbortController()
+    }
+    window.addEventListener('pagehide', leave)
+    return () => {
+      window.removeEventListener('pagehide', leave)
+      leave()
+    }
+  }, [lifetime])
+
   useEffect(() => {
     useSubmissionStore.setState({
       gallery_id: gallery.id,
@@ -464,16 +482,32 @@ export default function Submission({ gallery }: { gallery: GalleryView }) {
 
   const [current_script, setCurrentScript] = useState<Script>(first_script)
   return (
-    <div className={s.Submission}>
-      <ScriptPlayer
-        key={current_script.id}
-        script={current_script}
-        changeScript={s => {
-          setTimeout(() => {
-            setCurrentScript(() => s)
-          })
-        }}
-      />
-    </div>
+    <SubmissionLifetime.Provider value={lifetime}>
+      <div className={s.Submission}>
+        {current_script.bare ? (
+          <RenderContent
+            key={current_script.id}
+            showContentWaittime={current_script.show_content_waittime ?? 0}
+            Content={current_script.Content}
+            instant={current_script.instant ?? false}
+            changeScript={s => {
+              setTimeout(() => {
+                setCurrentScript(() => s)
+              })
+            }}
+          />
+        ) : (
+          <ScriptPlayer
+            key={current_script.id}
+            script={current_script}
+            changeScript={s => {
+              setTimeout(() => {
+                setCurrentScript(() => s)
+              })
+            }}
+          />
+        )}
+      </div>
+    </SubmissionLifetime.Provider>
   )
 }

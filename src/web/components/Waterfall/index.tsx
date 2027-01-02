@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Memo, MemoGetter, MemoSetter, Signal } from 'vait'
+import { Reference, Signal } from 'vait'
 
 import './index.scss'
 
@@ -715,16 +715,12 @@ function useLayout({
 type DimensionMap = Record<string, () => WaterfallDimension>
 function useDimensionMap(onDimChange: () => void) {
   const dim_map_ref = useRef(
-    Memo<DimensionMap>({})
+    Reference<DimensionMap>({})
   )
-  const getDimMap = useCallback(() => {
-    const [ getDimMap ] = dim_map_ref.current
-    return getDimMap()
-  }, [])
+  const getDimMap = useCallback(() => dim_map_ref.current.get(), [])
 
   const setDimMap = useCallback((d: DimensionMap) => {
-    const [ , _setDimMap ] = dim_map_ref.current
-    return _setDimMap(d)
+    dim_map_ref.current.mutate(d)
   }, [])
 
   const refFn = useCallback((getDim: () => WaterfallDimension, id: string) => {

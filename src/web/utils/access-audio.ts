@@ -1,9 +1,10 @@
 /**
- * 门禁机（后台登录 AccessPanel）的声音：按键“哔”、开锁成功、拒绝。
+ * 门禁、投稿机和感谢拉炮的声音。共用用户按键时解锁的上下文，进纸完成后也能播放开锁成功音。
  * 全部用振荡器实时合成，像小喇叭孔里出来的蜂鸣器声；AudioContext 不可用时静默降级。
  */
 
 let audioContext: AudioContext | null = null
+let noiseBuffer: AudioBuffer | null = null
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') {
@@ -22,6 +23,19 @@ function getAudioContext(): AudioContext | null {
     return null
   }
   return audioContext
+}
+
+function getNoiseBuffer(context: AudioContext): AudioBuffer {
+  if (noiseBuffer !== null) {
+    return noiseBuffer
+  }
+  const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * 0.2), context.sampleRate)
+  const data = buffer.getChannelData(0)
+  for (let index = 0; index < data.length; index += 1) {
+    data[index] = Math.random() * 2 - 1
+  }
+  noiseBuffer = buffer
+  return buffer
 }
 
 /** 一个蜂鸣器音：方波过低通（去掉刺耳的高次谐波），2ms 起音，到 duration 结束时衰减完 */
@@ -77,6 +91,28 @@ function play(render: (context: AudioContext, now: number) => void): void {
   run()
 }
 
+/** 进纸每走 3% 响一拍「滴滴、答答」。停纸就静音，掉帧不补播，末尾给成功音留白。 */
+export function createFeedTicker() {
+  let last = -1
+  return (position: number) => {
+    const step = Math.floor(position / 3)
+    if (step <= last) return
+    last = step
+    if (position >= 99) return
+    const high = step % 4 < 2
+    play((context, now) => {
+      if (last !== step) return
+      beep(context, context.destination, {
+        at: now,
+        frequency: high ? 1480 : 988,
+        duration: high ? 0.032 : 0.018,
+        volume: step % 2 === 0 ? 0.023 : 0.016,
+        cutoff: 2600,
+      })
+    })
+  }
+}
+
 /** 按键：一声 1760Hz、45ms 的短“哔”，每个键都一样高，像真的门禁键盘 */
 export function playAccessKeySound(): void {
   play((context, now) => {
@@ -97,6 +133,40 @@ export function playAccessGrantedSound(): void {
   play((context, now) => {
     beep(context, context.destination, { at: now, frequency: 1046.5, duration: 0.11, volume: 0.09, cutoff: 3200 })
     beep(context, context.destination, { at: now + 0.15, frequency: 1568, duration: 0.11, volume: 0.09, cutoff: 3200 })
+  })
+}
+
+/** 大感谢拉炮：一声短促的“啪”。高通白噪声的裂响叠一个下沉的三角波爆点，约 190ms。 */
+export function playThanksPopperSound(): void {
+  play((context, now) => {
+    const noise = context.createBufferSource()
+    const filter = context.createBiquadFilter()
+    const noiseGain = context.createGain()
+    noise.buffer = getNoiseBuffer(context)
+    filter.type = 'highpass'
+    filter.frequency.setValueAtTime(1800, now)
+    filter.Q.value = 0.7
+    noiseGain.gain.setValueAtTime(0.0001, now)
+    noiseGain.gain.linearRampToValueAtTime(0.24, now + 0.002)
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09)
+    noise.connect(filter)
+    filter.connect(noiseGain)
+    noiseGain.connect(context.destination)
+    noise.start(now, Math.random() * 0.05)
+    noise.stop(now + 0.1)
+
+    const thump = context.createOscillator()
+    const thumpGain = context.createGain()
+    thump.type = 'triangle'
+    thump.frequency.setValueAtTime(210, now)
+    thump.frequency.exponentialRampToValueAtTime(60, now + 0.14)
+    thumpGain.gain.setValueAtTime(0.0001, now)
+    thumpGain.gain.linearRampToValueAtTime(0.3, now + 0.004)
+    thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17)
+    thump.connect(thumpGain)
+    thumpGain.connect(context.destination)
+    thump.start(now)
+    thump.stop(now + 0.19)
   })
 }
 

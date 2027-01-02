@@ -1,16 +1,27 @@
-import { CSSProperties, useCallback, useEffect, useMemo, useState } from 'react'
-import ImageUploadingImport, { type ImageType, type ImageListType } from 'react-images-uploading'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import ImageUploadingImport from 'react-images-uploading'
+import { v4 as uuid } from 'uuid'
 
-import { useSubmissionStore } from '.'
-import { fetchClientPool, fetchMemberView, submitPhoto, updateSubmission } from 'api/client-pool'
+import { SubmissionLifetime, useSubmissionStore } from '.'
+import {
+  acceptSubmission, acceptSubmissionEdit, fetchClientPool, fetchMemberView, updateSubmission,
+  type SubmissionEditRequest, type SubmissionPreview, type SubmissionRequest,
+} from 'api/client-pool'
+import { ApiError } from 'api/dispatch'
 import { uploadImage } from 'api/upload'
-import { beginClientPoolUpdateBlock } from 'pool/store'
-import { submittedPhotoView, type PhotoView } from 'pool/view'
+import { PHOTO_PROCESSING_FAILED_TEXT } from '@shared/photo-processing'
+import { beginClientPoolUpdateBlock, beginSubmissionEditDelay, beginSubmissionPhotoDelay } from 'pool/store'
+import { photoViewFromDTO, submittedPhotoView, type PhotoView } from 'pool/view'
+import { samplePreview } from './preview'
+import { useSubmissionIntent } from './useSubmissionIntent'
+import { useSubmittedPhoto } from './useSubmittedPhoto'
+import UploadDrive from './UploadDrive'
+import { returnToTop, startFeed } from './upload-motion'
+import { createFeedTicker, playAccessGrantedSound } from 'utils/access-audio'
 
 import s from './PhotoCreateOrEdit.module.scss'
 import { LoadingMask } from 'components/LoadingMask'
 import { global_queue, useQueueload } from 'utils/queue-load'
-import SkeuomorphismButton from 'components/SkeuomorphismButton'
 import { PhotoCardPaper, photoCardBottomMin, photoCardCover, photoCardFrame } from 'components/PhotoCard'
 
 // Vite's CJS interop for this package can expose the module exports object as
@@ -21,267 +32,309 @@ const ImageUploading = (
 ) as typeof ImageUploadingImport
 
 type ImageSize = { width: number, height: number }
-type WillUploadImage = null | {
-  blob: Blob
-  filename: string
-  blob_url: string
+type SelectedImage = {
+  key: number
+  file: File
+  url?: string
   size: ImageSize
-  /** 浏览器不能解码 HEIC 时，拍立得只显示提示，提交后由服务端生成 thumb */
-  preview_unsupported: boolean
+  average_color?: string
 }
+const SUPPORTED_TYPES = ['webp', 'avif', 'jpeg', 'jpg', 'png', 'gif', 'heic', 'heif']
 
-/** 表单这张拍立得的宽度；摆正、不贴纸胶带 */
-const CARD_WIDTH = 320
 /** 还没选图时，相纸上的空位按 4:3 */
 const EMPTY_COVER: ImageSize = { width: 4, height: 3 }
-/** 投稿成功、切到“大感谢”后，暂缓公开页 SSE 应用的时间 */
-const SSE_RELEASE_DELAY_MS = 2000
+/** 等待服务端确认的请求；新建与换图分别保留各自的幂等 payload。 */
+type PendingSubmission =
+  | { kind: 'create'; crc32: number; request: SubmissionRequest }
+  | { kind: 'update'; crc32: number; request: SubmissionEditRequest }
 
-function readImageSize(url: string): Promise<ImageSize> {
-  return new Promise((resolve) => {
-    const img = new Image()
-    img.onload = () => resolve({ width: img.naturalWidth || 4, height: img.naturalHeight || 3 })
-    img.onerror = () => resolve(EMPTY_COVER)
-    img.src = url
-  })
+function uncertainResult(error: unknown) {
+  return error instanceof ApiError && (
+    error.status === 0 || error.status === 408 || error.status >= 500 || error.code === 'REQUEST_FAILED'
+  )
 }
 
-type Props = {
-  /**
-   * 投稿 / 修改成功。瀑布流里的相片由 SSE 推送更新（新相片贴上来的动画也由它触发），这里不发布数据；
-   * 拉回来的数据只用来更新投稿剧本自己记着的那张相片。
-   */
-  onUpdateDone(data: PhotoView): void
-}
+type Props = { onUpdateDone(data: PhotoView, reveal: () => void): void }
 export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
-  const [ isProcessing, setProcessing ] = useState(false)
-
-  // 不应该使用 setFiles，如果setFiles了的话，会无法修改图片
-  // 这是 react-images-uploading 的 bug
-  const [files] = useState<ImageListType>([])
-
-  const { photo, gallery_id, qq_num } = useSubmissionStore.getState()
+  const lifetime = useContext(SubmissionLifetime)
+  const { photo: original, gallery_id, qq_num } = useSubmissionStore.getState()
+  const photo = useSubmittedPhoto(original)
+  const [phase, setPhase] = useState<'idle' | 'sending' | 'accepted'>('idle')
+  const isProcessing = phase !== 'idle'
+  const [progress, setProgress] = useState<number | null>(null)
+  const paper = useRef<HTMLDivElement>(null)
+  const [cardWidth, setCardWidth] = useState(320)
+  useLayoutEffect(() => {
+    const el = paper.current!
+    const measure = () => {
+      if (el.clientWidth > 0) setCardWidth(el.clientWidth)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
   const [description, setDescription] = useState(photo?.desc || '')
-  const [will_upload_image, setWillUploadImage] = useState<WillUploadImage>(null)
-
-  const is_edit_mode = Boolean(photo)
+  const [selected, setSelected] = useState<SelectedImage | null>(null)
+  const preview = useRef<SubmissionPreview | undefined>(undefined)
+  const [pending, setPending] = useState<PendingSubmission | null>(null)
+  // 上传也在租期内。受理成功由服务端释放，表单离开或结果不明时停止续租。
+  const intent_enabled = photo === null
+    ? (phase === 'sending' || pending === null)
+    : (selected !== null && (phase === 'sending' || pending === null))
+  useSubmissionIntent(intent_enabled, gallery_id, qq_num, photo?.id ?? null)
 
   async function handleSubmit() {
-    if (!is_edit_mode && !will_upload_image) {
+    if (isProcessing) return
+    if (!photo && !selected) {
       alert('请选择一张图像')
       return
     }
-
-    const release_sse = beginClientPoolUpdateBlock()
+    if (!lifetime || gallery_id === null || !qq_num) {
+      alert('缺少投稿信息，请刷新页面')
+      return
+    }
+    const { signal } = lifetime.current
+    let release: (() => void) | undefined
+    let released = false
+    const tick = createFeedTicker()
+    const feed = selected ? startFeed(window, signal, position => {
+      paper.current?.style.setProperty('--fed', `${position}%`)
+      setProgress(Math.floor(position))
+      tick(position)
+    }) : undefined
+    function releaseOnce() {
+      if (released) return
+      released = true
+      signal.removeEventListener('abort', finish)
+      feed?.stop()
+      release?.()
+    }
+    function finish() {
+      releaseOnce()
+    }
+    function reset() {
+      paper.current?.style.removeProperty('--fed')
+      setPhase('idle')
+      setProgress(null)
+    }
+    signal.addEventListener('abort', finish)
+    setPhase('sending')
     try {
-      setProcessing(true)
-
-      let temp_id: string | undefined
-      if (will_upload_image) {
-        const { blob, filename } = will_upload_image
-        const file = new File([blob], filename, { type: blob.type })
-        temp_id = (await uploadImage(file)).temp_id
+      let uploaded
+      if (selected && !pending) {
+        uploaded = await uploadImage(selected.file, { onProgress: feed?.onProgress })
       }
+      if (signal.aborted) return
+      // 无可计算长度的上传也会走到这里；手动确认复用已上传的文件。
+      feed?.onProgress(100)
 
-      const current_photo_id = photo?.id
-      if (is_edit_mode && current_photo_id !== undefined) {
-        await updateSubmission({
-          photo_id: current_photo_id,
-          qq_num: Number(qq_num),
-          desc: description,
-          ...(temp_id === undefined ? {} : { temp_id }),
-        })
+      let updated_photo: PhotoView
+      if (photo) {
+        if (selected !== null || pending !== null) {
+          // 换图走快速受理；只有描述变化时才走同步 updateSubmission。
+          let attempt = pending?.kind === 'update' ? pending : null
+          if (!attempt) {
+            if (!uploaded) throw new Error('请选择一张图像')
+            attempt = {
+              kind: 'update',
+              crc32: uploaded.crc32,
+              request: {
+                photo_id: photo.id,
+                qq_num: Number(qq_num),
+                desc: description,
+                temp_id: uploaded.temp_id,
+                request_id: uuid(),
+                preview: preview.current,
+              },
+            }
+            setPending(attempt)
+          }
+          const delay = beginSubmissionEditDelay(gallery_id, photo.id)
+          release = delay.release
+          const { request } = attempt
+          const accepted = await acceptSubmissionEdit(request).catch(error => {
+            if (!uncertainResult(error) || signal.aborted) throw error
+            return acceptSubmissionEdit(request)
+          })
+          updated_photo = photoViewFromDTO(accepted)
+        } else {
+          // 只改介绍：保留原来的同步更新和回查。
+          release = beginClientPoolUpdateBlock()
+          await updateSubmission({
+            photo_id: photo.id,
+            qq_num: Number(qq_num),
+            desc: description,
+          })
+          const [member_view, pool] = await Promise.all([fetchMemberView(Number(qq_num)), fetchClientPool()])
+          const edited = submittedPhotoView(pool, member_view)
+          if (!edited) throw new Error('投稿成功，但无法读取投稿数据')
+          updated_photo = edited
+        }
       } else {
-        if (!temp_id) {
-          throw new Error('请选择一张图像')
+        let attempt = pending?.kind === 'create' ? pending : null
+        if (!attempt) {
+          if (!uploaded) throw new Error('请选择一张图像')
+          attempt = {
+            kind: 'create',
+            crc32: uploaded.crc32,
+            request: {
+              gallery_id,
+              qq_num: Number(qq_num),
+              desc: description,
+              temp_id: uploaded.temp_id,
+              request_id: uuid(),
+              preview: preview.current,
+            },
+          }
+          setPending(attempt)
         }
-        if (gallery_id === null) {
-          throw new Error('缺少相册信息')
-        }
-        await submitPhoto({
-          gallery_id,
-          qq_num: Number(qq_num),
-          desc: description,
-          temp_id,
+        const delay = beginSubmissionPhotoDelay(gallery_id, attempt.crc32)
+        release = delay.release
+        const { request } = attempt
+        // 只对结果不明的受理重试一次。手动确认也复用完全相同的内容，不重新上传。
+        const accepted = await acceptSubmission(request).catch(error => {
+          if (!uncertainResult(error) || signal.aborted) throw error
+          return acceptSubmission(request)
         })
+        delay.accept(accepted.id)
+        updated_photo = photoViewFromDTO(accepted)
       }
-
-      const [member_view, pool] = await Promise.all([
-        fetchMemberView(Number(qq_num)),
-        fetchClientPool(),
-      ])
-      const updated_photo = submittedPhotoView(pool, member_view)
-      if (updated_photo === null) {
-        throw new Error('投稿成功，但无法读取投稿数据')
+      if (signal.aborted) return
+      if (feed) {
+        setPhase('accepted')
+        await feed.finish()
+        if (signal.aborted) return
+        playAccessGrantedSound()
+        await returnToTop(window, signal)
+        if (signal.aborted) return
       }
       useSubmissionStore.setState({ photo: updated_photo })
-      onUpdateDone(updated_photo)
-      window.setTimeout(release_sse, SSE_RELEASE_DELAY_MS)
+      onUpdateDone(updated_photo, releaseOnce)
     } catch (err) {
-      release_sse()
-      alert(`错误: ${err instanceof Error ? err.message : String(err)}`)
+      finish()
+      reset()
+      if (!uncertainResult(err)) setPending(null)
+      if (!signal.aborted) {
+        alert(`错误: ${err instanceof Error ? err.message : String(err)}`)
+      }
     } finally {
-      setProcessing(false)
+      if (signal.aborted) reset()
     }
   }
 
-  const handleFile = useCallback(async (img: ImageType) => {
-    if (img.file === undefined) {
-      alert('failed in handleFile, img.file is undefined')
-    } else {
-      const { file } = img
-      const array_buffer = await file.arrayBuffer()
-      const blob = new Blob([new Uint8Array(array_buffer)], { type: file.type })
+  function onPreviewLoad(image: HTMLImageElement) {
+    if (!selected) return
+    const sample = samplePreview(image)
+    preview.current = sample?.preview
+    const size = { width: image.naturalWidth, height: image.naturalHeight }
+    setSelected({ ...selected, size, average_color: sample?.average_color })
+  }
 
-      const extension = file.name.slice(file.name.lastIndexOf('.') + 1).toLowerCase()
-      const [mime_type, mime_image_type] = blob.type.split('/')
-      const image_type = mime_type === 'image' && mime_image_type ? mime_image_type : extension
-      const supported_type = ['webp', 'avif', 'jpeg', 'jpg', 'png', 'gif', 'heic', 'heif']
-      const is_supported_image = supported_type.includes(image_type)
-      if (image_type === '') {
-        alert(`看起来这不是一个图片格式（blob type: ${blob.type}），请重新选择`)
-      } else if (!is_supported_image) {
-        alert(`🧎对不起，目前暂不支持该格式(${image_type})，我们只支持这些格式：${supported_type.join('|')}`)
-      } else {
-        const is_heic = image_type === 'heic' || image_type === 'heif'
-        const blob_url = URL.createObjectURL(blob)
-        const size = await readImageSize(blob_url)
-        setWillUploadImage(prev => {
-          if (prev?.blob_url) {
-            URL.revokeObjectURL(prev.blob_url)
-          }
-          return {
-            filename: file.name,
-            blob,
-            blob_url,
-            size,
-            preview_unsupported: is_heic,
-          }
-        })
-      }
-    }
-  }, [])
-
-  const preview_url = selectPreviewPicture(photo ? photo.thumb_url : null, will_upload_image)
-  const cover_size: ImageSize = will_upload_image !== null
-    ? will_upload_image.size
-    : (photo ? { width: photo.width, height: photo.height } : EMPTY_COVER)
-  const frame = photoCardFrame(CARD_WIDTH)
-  const { cover_width, cover_height, sideways } = photoCardCover(CARD_WIDTH, cover_size)
+  const cover_size = selected?.size ?? photo ?? EMPTY_COVER
+  const frame = photoCardFrame(cardWidth)
+  const { cover_width, cover_height, sideways } = photoCardCover(cardWidth, cover_size)
+  const image_props = {
+    className: sideways ? `${s.CoverImage} ${s.CoverImageSideways}` : s.CoverImage,
+    style: sideways ? { width: cover_height, height: cover_width } : undefined,
+    alt: '投稿相片预览',
+  }
+  const locked = isProcessing || pending !== null
 
   return (
-    <div>
+    <UploadDrive
+      paperRef={paper}
+      busy={isProcessing}
+      progress={progress}
+      action={pending && !isProcessing
+        ? (pending.kind === 'update' ? '确认修改' : '确认投稿')
+        : photo && !selected ? '保存' : '提交'}
+      onUpload={handleSubmit}
+    >
       <ImageUploading
-        value={files}
+        value={[]}
         maxNumber={1}
-        onChange={(files) => {
-          const file = files.pop()
-          if (file === undefined) {
-            alert('请选择文件')
-          } else {
-            handleFile(file).catch(e => {
-              console.error('handleFile error', e)
-              alert(`处理图片失败: ${e?.message}`)
-            })
-          }
+        acceptType={SUPPORTED_TYPES}
+        allowNonImageType
+        inputProps={{ disabled: locked }}
+        onChange={([image]) => {
+          if (locked || !image?.file) return
+          preview.current = undefined
+          setSelected({
+            key: (selected?.key ?? 0) + 1,
+            file: image.file,
+            url: image.dataURL,
+            size: EMPTY_COVER,
+          })
         }}
-        onError={(err, files) => {
-          console.error('ImageUploading error', err, files)
-          alert('文件上传处理出错')
+        onError={(err) => {
+          alert(err?.acceptType ? `目前只支持这些格式：${SUPPORTED_TYPES.join('|')}` : '文件上传处理出错')
         }}
       >
         {({ onImageUpload, isDragging, dragProps }) => (
-          // 和瀑布流里同一张拍立得（PhotoCardPaper），只是摆正、不贴纸胶带
-          <PhotoCardPaper className={s.Card} width={CARD_WIDTH} frame={frame} has_bottom tape={false}>
+          <PhotoCardPaper className={s.Card} width={cardWidth} frame={frame} has_bottom tape={false}>
             <button
               type="button"
               className={['cover-area', s.CoverButton, isDragging ? s.IsDragging : ''].join(' ')}
-              style={{ height: `${cover_height}px` }}
+              style={{
+                height: `${cover_height}px`,
+                backgroundColor: selected ? selected.average_color : photo?.average_color ?? undefined,
+              }}
               aria-label="选择或更换投稿图片"
+              disabled={locked}
               onClick={onImageUpload}
               {...dragProps}
             >
-              <FormCover
-                previewURL={preview_url}
-                previewUnsupported={will_upload_image?.preview_unsupported ?? false}
-                isDragging={isDragging}
-                // 横长图和瀑布流里一样转 90° 竖着放：<img> 按原图方向排（宽高对调），再转过来填满相片区域
-                sideways={sideways ? { width: cover_height, height: cover_width } : null}
-              />
+              {selected ? (
+                selected.url ? (
+                  <img
+                    key={selected.key}
+                    {...image_props}
+                    src={selected.url}
+                    onLoad={event => onPreviewLoad(event.currentTarget)}
+                    onError={() => setSelected({ ...selected, url: undefined })}
+                  />
+                ) : <span className={s.CoverTips}>文件已选择，提交后显示缩略图</span>
+              ) : photo ? (
+                <>
+                  {photo.thumb_url
+                    ? <ExistingCover url={photo.thumb_url} imageProps={image_props} />
+                    : photo.preview_url && <img {...image_props} src={photo.preview_url} alt="" className={`${image_props.className} ${s.MiniPreview}`} />}
+                  {photo.processing_failed
+                    ? <span className={s.Preparing} role="status">{PHOTO_PROCESSING_FAILED_TEXT}</span>
+                    : !photo.thumb_url && <span className={s.Preparing}>正在准备中</span>}
+                </>
+              ) : (
+                <span className={s.CoverTips}>
+                  {isDragging ? '对，就是这样，该放手了' : '点击此处选择作品，或者拖拽文件到此处'}
+                </span>
+              )}
             </button>
-            <div className="bottom-area" style={{ minHeight: `${photoCardBottomMin(CARD_WIDTH)}px` }}>
+            <div className="bottom-area" style={{ minHeight: `${photoCardBottomMin(cardWidth)}px` }}>
               <textarea
                 value={description}
+                disabled={locked}
                 className={s.Desc}
                 rows={3}
                 aria-label="相片介绍"
-                onChange={(e) => {
-                  setDescription(e.target.value)
-                }}
+                onChange={e => setDescription(e.target.value)}
                 placeholder="点击此处填写介绍（可不填）"
               />
             </div>
           </PhotoCardPaper>
         )}
       </ImageUploading>
-
-      <div style={{ marginTop: '20px' }}>
-        <SkeuomorphismButton onClick={handleSubmit}>提 交</SkeuomorphismButton>
-      </div>
-
-      {
-        isProcessing && <LoadingMask opacity={0.7} />
-      }
-    </div>
+    </UploadDrive>
   )
 }
 
-/** 拍立得上的相片位：没选图时是提示语，选了图就是预览 */
-function FormCover({ previewURL, previewUnsupported, isDragging, sideways }: {
-  previewURL: string | null
-  previewUnsupported: boolean
-  isDragging: boolean
-  sideways: { width: number, height: number } | null
-}) {
+function ExistingCover({ url, imageProps }: { url: string; imageProps: React.ImgHTMLAttributes<HTMLImageElement> }) {
   useEffect(() => {
     global_queue.startWorking()
-  }, [previewURL])
-
-  const [load_status, blob_url] = useQueueload(previewURL === null ? undefined : previewURL, true)
-
-  if (previewURL === null) {
-    return (
-      <span className={s.CoverTips}>
-        {isDragging ? '对，就是这样，该放手了' : '点击此处选择作品，或者拖拽文件到此处'}
-      </span>
-    )
-  } else if (load_status === 'LOADED') {
-    return sideways === null
-      ? <img className={s.CoverImage} src={blob_url} alt="投稿相片预览" />
-      : (
-        <img
-          className={`${s.CoverImage} ${s.CoverImageSideways}`}
-          src={blob_url}
-          alt="投稿相片预览"
-          style={{ width: `${sideways.width}px`, height: `${sideways.height}px` }}
-        />
-      )
-  } else if (load_status === 'FAILURE') {
-    return <span className={s.CoverTips}>{previewUnsupported ? 'HEIC 文件已选择，提交后显示缩略图' : '图片读取失败'}</span>
-  } else {
-    return <LoadingMask opacity={0.7} />
+  }, [url])
+  const [status, blob_url] = useQueueload(url, true)
+  if (status === 'LOADED' && blob_url) {
+    return <img {...imageProps} src={blob_url} />
   }
-}
-
-function selectPreviewPicture(
-  exists_photo_thumb_url: string | null,
-  will_upload_image: WillUploadImage,
-): string | null {
-  if (will_upload_image !== null) {
-    return will_upload_image.blob_url
-  } else if (exists_photo_thumb_url !== null) {
-    return exists_photo_thumb_url
-  } else {
-    return null
-  }
+  return status === 'FAILURE' ? <span className={s.CoverTips}>图片读取失败</span> : <LoadingMask opacity={0.7} />
 }

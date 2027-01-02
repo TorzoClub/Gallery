@@ -1,0 +1,8 @@
+/* 门禁和投稿机共用三排喇叭孔。横向 space 保证两端不会出现半个孔。 */
+.grille {
+  width: 111.2px;
+  height: 22px;
+  background: radial-gradient(circle, #3a4045 1.3px, transparent 1.8px) 0 0 / 5.8px 7px space repeat;
+  filter: drop-shadow(0 1px 0 rgb(255 255 255 / .8));
+  opacity: .75;
+}

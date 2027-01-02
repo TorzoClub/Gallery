@@ -1,5 +1,5 @@
 import * as z from 'zod'
-import { Sequence } from 'vait'
+import { Executor } from 'vait'
 import {
   apiError,
   isApiError,
@@ -9,13 +9,17 @@ import {
   type InstanceConfig,
 } from '../config/instance'
 import { type EnvConfig } from '../config'
-import { crc32Hex } from '../common/crc32'
-import type { Pool } from '../core/Pool'
+import { poolUpdatePhoto, type Pool } from '../core/Pool'
+import { asGalleryID, asPhotoID } from '../common/ID'
+import type { PublicPhotoDTO } from '../../shared/dto'
+import { createSubmissionProcessing } from './submission-processing'
 import { checkPool } from '../core/Pool-Check'
 import type { Logger } from '../logger'
 import type { Readable } from 'node:stream'
 import {
+  matchesStoredGallery,
   type ImageKind,
+  type ImageStream,
   type Storage,
 } from '../storage'
 import {
@@ -25,10 +29,12 @@ import {
   queries,
   type MutationContext,
   type MutationDef,
+  type MutationOutcome,
   type PreparationContext,
   type QueryContext,
   type QueryDef,
 } from './actions'
+import { calcInstanceHash } from './instance-hash'
 import {
   createImagePipeline,
   type ImagePipeline,
@@ -38,6 +44,7 @@ import { assertHdrTools, hdrToolsAvailable } from '../storage/hdr'
 import { assertHeicTools, heicToolsAvailable } from '../storage/heic-hdr'
 import {
   buildPoolJsonCache,
+  clampTimerDelay,
   nextGalleryBoundary,
   poolInEventKey,
   type PoolEventsSnapshot,
@@ -68,7 +75,7 @@ export type Instance = {
     format: string
     crc32: Promise<number>
   }): Promise<TempImage>
-  readImage(kind: ImageKind, filename: string): Promise<Buffer>
+  readImageStream(kind: ImageKind, filename: string): Promise<ImageStream>
   getPoolEvents(now: Date): PoolEventsSnapshot
   subscribePoolUpdates(listener: (event: PoolUpdateEvent) => void): () => void
   closePoolStreams(): void
@@ -79,10 +86,7 @@ export type CreateInstanceOptions = {
   env: EnvConfig
   storage: Storage
   logger: Logger
-}
-
-function calcInstanceConfigCRC32(config: InstanceConfig): string {
-  return crc32Hex(Buffer.from(JSON.stringify(config)))
+  clock?: () => Date
 }
 
 function validationError(error: z.ZodError): never {
@@ -113,12 +117,15 @@ export async function createInstance(options: CreateInstanceOptions): Promise<In
   const loaded = await storage.load()
   let pool: Pool = loaded.pool
   let instance_config: InstanceConfig = loaded.instance_config
-  let instance_hash = calcInstanceConfigCRC32(instance_config)
+  let instance_hash = calcInstanceHash(instance_config)
 
   assertInstanceConfigWithinHardLimit(instance_config, env.http_body_hard_limit_bytes)
 
-  // 磁盘写入和图片处理分别串行；prepare/commit 不进入这里的 persistQueue。
-  const persistQueue = Sequence()
+  // prepare 不占用持久化队列。commit 仍为同步纯函数，基于上一次已落盘的快照。
+  const persistQueue = Executor()
+  const receiptQueue = Executor()
+  const intents = new Map<string, string>()
+  const clock = options.clock ?? (() => new Date())
   let closing = false
   let closed = false
   let active_operations = 0
@@ -181,7 +188,7 @@ export async function createInstance(options: CreateInstanceOptions): Promise<In
       const after = getPoolJsonCache(new Date())
       publishPoolCacheChanges(before, after)
       schedulePoolBoundary()
-    }, Math.max(0, boundary - Date.now() + 5))
+    }, clampTimerDelay(boundary - Date.now() + 5))
     pool_boundary_timer.unref?.()
   }
 
@@ -257,9 +264,23 @@ export async function createInstance(options: CreateInstanceOptions): Promise<In
       instance_hash,
       app_startup_time,
       now,
+      receivePhoto: images.receivePhoto,
+      receiveReplacement: images.receiveReplacement,
+      submissionIntent(key, token, release) {
+        if (release && intents.get(key) !== token) {
+          return
+        }
+        if (release) {
+          intents.delete(key)
+        } else {
+          intents.set(key, token)
+        }
+        images.sequence.intent(key, release)
+      },
       preparePhoto: images.preparePhoto,
       prepareAvatar: images.prepareAvatar,
       refreshThumb: images.refreshThumb,
+      preview: images.preview,
       refreshAvatar: images.refreshAvatar,
       innerMutate: (name, payload) => dispatchInnerMutation(name, payload, now),
     }
@@ -293,19 +314,19 @@ export async function createInstance(options: CreateInstanceOptions): Promise<In
       }
     }
 
-    try {
-      ensureOpen()
-    } catch (error) {
-      await discardPrepared(prepared)
-      throw error
-    }
+    return persistQueue(() => commitPrepared(name, now, prepared, ctx => definition.commit(ctx, payload, prepared as P)))
+  }
 
+  async function commitPrepared<O>(
+    name: string, now: Date, prepared: unknown, commit: (ctx: MutationContext) => MutationOutcome<O>,
+  ): Promise<O> {
     const prev_pool = pool
     const prev_config = instance_config
     let outcome
 
     try {
-      outcome = definition.commit(mutationContext(now), payload, prepared as P)
+      ensureOpen()
+      outcome = commit(mutationContext(now))
       if (outcome.instance_config !== undefined) {
         assertInstanceConfigWithinHardLimit(
           outcome.instance_config,
@@ -323,42 +344,62 @@ export async function createInstance(options: CreateInstanceOptions): Promise<In
     const pool_changed = next_pool !== prev_pool
     const config_changed = next_config !== undefined && next_config !== prev_config
 
-    // 内存状态同步更新。这里是纯 JS 单线程原子区，之后才进入持久化。
-    if (pool_changed) {
-      pool = next_pool
-    }
-    if (config_changed) {
-      instance_config = next_config
-      instance_hash = calcInstanceConfigCRC32(instance_config)
-    }
-
     if (pool_changed || config_changed) {
       try {
-        await persistQueue(async () => {
-          if (config_changed) {
-            await storage.storeInstanceConfig(next_config)
-          }
-          if (pool_changed) {
-            await storage.storeByDiff(next_pool, prev_pool)
-          }
-          if (pool_changed) {
-            try {
-              await images.collectGarbage(prev_pool, next_pool)
-            } catch (error) {
-              logger.error('image garbage collection failed', {
-                error: String(error),
-              })
-            }
-          }
-        })
+        if (config_changed) {
+          await storage.storeInstanceConfig(next_config)
+        }
+        if (pool_changed) {
+          await storage.storeByDiff(next_pool, prev_pool)
+        }
       } catch (error) {
-        logger.error('mutation persistence failed', { error: String(error) })
-        throw apiError(500, 'INTERNAL', '保存数据失败')
+        // 受理与阶段发布各只更新一个相册。写入结果不明时保留原图和标记，重启再恢复。
+        const gallery = name === 'acceptSubmission' || name === 'acceptSubmissionEdit' ||
+            name === 'publishPhotoStage'
+          ? next_pool.galleries.find(item => item !== prev_pool.galleries.get(item.id))
+          : undefined
+        if (!gallery || !await matchesStoredGallery(storage.paths, gallery).catch(() => false)) {
+          logger.error('mutation persistence failed', { name, error: String(error) })
+          throw apiError(500, 'INTERNAL', '保存数据失败')
+        }
+        logger.warn('gallery write confirmed on disk after error', { name, error: String(error) })
+      }
+      pool = next_pool
+      if (config_changed) {
+        instance_config = next_config
+        instance_hash = calcInstanceHash(instance_config)
+      }
+      if (pool_changed) {
+        await images.collectGarbage(prev_pool, next_pool).catch(error => {
+          logger.error('image garbage collection failed', { error: String(error) })
+        })
       }
     }
 
     return outcome.result
   }
+
+  const processing = createSubmissionProcessing({
+    storage, images, logger, pool: () => pool, config: () => instance_config,
+    stageDelayMs: env.submission_stage_delay_ms,
+    update: (gallery, original, patch) => persistQueue(async () => {
+      const current = pool.galleries.get(gallery)?.photos.get(original.id)
+      if (closing || !current || current.src !== original.src ||
+          current.submission_key !== original.submission_key ||
+          current.processing_status !== original.processing_status) {
+        return false
+      }
+      const now = clock()
+      const before = getPoolJsonCache(now)
+      await commitPrepared('publishPhotoStage', now, undefined, ctx => ({
+        pool: poolUpdatePhoto(ctx.pool, now, gallery, original.id, patch).pool,
+        result: undefined,
+      }))
+      publishPoolCacheChanges(before, getPoolJsonCache(now))
+      return true
+    }),
+  })
+  await processing.restore()
 
   async function dispatchInnerMutation(
     name: string,
@@ -433,9 +474,35 @@ export async function createInstance(options: CreateInstanceOptions): Promise<In
     beginOperation()
     try {
       const before = getPoolJsonCache(dispatch_options.now)
-      const result = await executeMutation(name, definition, parsed.data, dispatch_options.now)
-      const after = getPoolJsonCache(dispatch_options.now)
+      const run = () => executeMutation(name, definition, parsed.data, dispatch_options.now)
+      // 仅串行化快速接收，不让两个重试同时消费一个 temp_id；转换不占用这里。
+      const accepting = name === 'acceptSubmission' || name === 'acceptSubmissionEdit'
+      const result = accepting ? await receiptQueue(run) : await run()
+      const after = getPoolJsonCache(clock())
       publishPoolCacheChanges(before, after)
+      if (accepting) {
+        const dto = result as PublicPhotoDTO
+        const gallery = asGalleryID(dto.gallery_id)
+        const photo = pool.galleries.get(gallery)?.photos.get(asPhotoID(dto.id))
+        const key = `${gallery}:${dto.member_id}`
+        if (photo && photo.src === dto.src) {
+          if (name === 'acceptSubmission') {
+            if (photo.processing_status !== 'READY') processing.start(gallery, photo, true)
+          } else {
+            processing.restart(gallery, photo)
+          }
+        }
+        intents.delete(key)
+        images.sequence.intent(key, true)
+        await images.finishReceipt(dto.src).catch(error => {
+          logger.warn('receipt cleanup failed', { error: String(error) })
+        })
+        if (name === 'acceptSubmissionEdit') {
+          await images.finishReplacement(pool, dto.src).catch(error => {
+            logger.warn('replacement cleanup failed', { error: String(error) })
+          })
+        }
+      }
       return result
     } finally {
       endOperation()
@@ -467,13 +534,10 @@ export async function createInstance(options: CreateInstanceOptions): Promise<In
     }
     closing = true
     closePoolStreams()
+    await processing.close()
     await waitForOperations()
     await persistQueue(async () => {})
-    try {
-      await images.close()
-    } finally {
-      await storage.close()
-    }
+    await storage.close()
     closed = true
   }
 
@@ -498,7 +562,7 @@ export async function createInstance(options: CreateInstanceOptions): Promise<In
     dispatchQuery,
     dispatchMutation,
     storeTempImage,
-    readImage: storage.readImage,
+    readImageStream: storage.readImageStream,
     close,
   }
 }

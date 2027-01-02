@@ -1,5 +1,6 @@
 // 相对路径、不依赖 media.ts / AdminConsole：服务端的 tsconfig 也会检查导入它的单测
 import type { ClientMember, ClientPhotoBase, ClientPool } from '../../shared/client-pool'
+import { PHOTO_PROCESSING_FAILED_TEXT } from '../../shared/photo-processing'
 
 /** 与名单簿的 Member / MemberSubmission 同构 */
 export type BookMember = {
@@ -15,6 +16,9 @@ export type BookMember = {
 export type BookSubmission = {
   id: number
   thumbUrl: string
+  previewUrl?: string | null
+  averageColor?: string | null
+  processingLabel?: string
   /** optimized 全尺寸图，点开大图时用 */
   srcUrl: string
   /** HDR optimized；没有时为空 */
@@ -54,11 +58,20 @@ export function memberBookFromPool(pool: ClientPool, urls: BookUrls): MemberBook
     for (const photo of gallery.photos) {
       if (photo.member_id === null) continue
       const list = by_member.get(photo.member_id) ?? []
+      const processing_status = photo.processing_status ?? 'READY'
+      const processing_failed = photo.processing_failed === true
       list.push({
         id: photo.id,
-        thumbUrl: urls.thumb(photo),
-        srcUrl: urls.optimized(photo),
-        srcHdrUrl: photo.has_hdr_optimized ? urls.optimizedHdr(photo) : null,
+        thumbUrl: processing_status === 'RECEIVED' ? '' : urls.thumb(photo),
+        previewUrl: photo.preview_url,
+        averageColor: photo.average_color,
+        processingLabel: processing_failed
+          ? PHOTO_PROCESSING_FAILED_TEXT
+          : processing_status === 'RECEIVED'
+            ? '正在准备中'
+            : processing_status === 'THUMB_READY' ? '大图处理中' : undefined,
+        srcUrl: processing_status === 'READY' ? urls.optimized(photo) : '',
+        srcHdrUrl: processing_status === 'READY' && photo.has_hdr_optimized ? urls.optimizedHdr(photo) : null,
         width: photo.width,
         height: photo.height,
         desc: photo.desc,

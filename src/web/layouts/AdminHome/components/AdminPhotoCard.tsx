@@ -1,5 +1,7 @@
 import React, { type ReactNode } from 'react'
+import { publicPhotoProcessing } from '@shared/photo-processing'
 import PhotoCard, { photoCardCover, type PhotoCardScatter } from '../../../components/PhotoCard'
+import { photoThumb, processingFailed, processingLabel } from '../admin-photo'
 import MemberPopover from './MemberPopover'
 import PhotoPopover from './PhotoPopover'
 import VoteMagnets from './VoteMagnets'
@@ -65,6 +67,7 @@ export default function AdminPhotoCard({
       trigger={(
         <PhotoCard
           id={photo.id}
+          showFailureLabel={false}
           width={scatter.card_width}
           tilt={{ rotate: scatter.rotate, x: scatter.offset_x }}
           tape={{ x: scatter.tape_x, rotate: scatter.tape_rotate }}
@@ -76,8 +79,8 @@ export default function AdminPhotoCard({
             width: photo.width,
             height: photo.height,
             src: photo.src_url,
-            thumb: photo.thumb_url,
-            has_hdr_optimized: photo.has_hdr_optimized,
+            thumb: photoThumb(photo),
+            ...publicPhotoProcessing(photo),
           }}
           avatar={member === null ? null : {
             width: 0,
@@ -86,12 +89,17 @@ export default function AdminPhotoCard({
             src: member.avatar_thumb_url,
           }}
           coverOverlay={(
-            <VoteMagnets
-              photo_id={photo.id}
-              records={votes}
-              cover_width={cover.cover_width}
-              cover_height={cover.cover_height}
-            />
+            <>
+              {processingFailed(photo) && (
+                <span className="cover-preparing admin-photo-failure" role="status">{processingLabel(photo)}</span>
+              )}
+              <VoteMagnets
+                photo_id={photo.id}
+                records={votes}
+                cover_width={cover.cover_width}
+                cover_height={cover.cover_height}
+              />
+            </>
           )}
           renderAvatar={(avatar) => with_member_popover(
             <button type='button' className='admin-avatar-trigger'>

@@ -95,11 +95,16 @@ export function checkGallery(gallery: Gallery): Gallery {
   return { ...gallery, name }
 }
 
+// SSE 按毫秒比较相片和相册版本；同毫秒提交或时钟回退时也不能丢掉后续变更。
+export function nextUpdatedAt(previous: Date, now: Date): Date {
+  return new Date(Math.max(previous.getTime() + 1, now.getTime()))
+}
+
 function updateGallery(gallery: Gallery, items: Partial<Gallery>, now: Date): Gallery {
   return checkGallery({
     ...gallery,
     ...items,
-    updated_at: now,
+    updated_at: nextUpdatedAt(gallery.updated_at, now),
   })
 }
 
@@ -277,12 +282,20 @@ export function galleryUpdatePhoto(
   }
   const next_photo = checkPhoto({
     ...current,
+    // 换图时先清除旧图的派生状态；快速换图会在同一 patch 里显式写回 RECEIVED 与新预览。
+    ...(patch.src === undefined ? {} : {
+      processing_status: 'READY' as const,
+      processing_failures: 0,
+      average_color: null,
+      preview_url: null,
+      has_hdr_optimized: false,
+    }),
     ...patch,
     src: next_src,
     format,
     id: current.id,
     created_at: current.created_at,
-    updated_at: now,
+    updated_at: nextUpdatedAt(current.updated_at, now),
   })
 
   if (next_photo.member_id !== current.member_id) {
@@ -341,7 +354,8 @@ export function gallerySortPhotos(
         return [photo_id, photo] as const
       }
       changed = true
-      return [photo_id, checkPhoto({ ...photo, index, updated_at: now })] as const
+      const updated_at = nextUpdatedAt(photo.updated_at, now)
+      return [photo_id, checkPhoto({ ...photo, index, updated_at })] as const
     }),
   )
 

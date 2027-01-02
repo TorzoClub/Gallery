@@ -3,6 +3,7 @@ import { ApiError } from '@/api/dispatch'
 import { login as adminLogin } from '@/admin/api/auth'
 import { checkAdminToken, type TokenRejection, tokenRejectionOf } from '@/admin/api/client'
 import { getToken, removeToken } from '@/admin/auth/token'
+import speaker from '@/components/SpeakerGrille.module.css'
 import { WhitePlasticButton } from '@/components/WhitePlasticButton'
 import {
   ACCESS_GRANTED_SOUND_MS,
@@ -301,10 +302,7 @@ export function AccessPanel({ rejected, onGranted }: {
       </div>
 
       <div className={styles.foot}>
-        <span
-          className={styles.grille}
-          aria-hidden='true'
-        />
+        <span className={speaker.grille} aria-hidden />
         <div className={styles.lamps}>
           <LedIndicator color={phase === 'verifying' || phase === 'checking' ? 'amber' : null} label='核对' />
           <LedIndicator color={phase === 'denied' || phase === 'rejected' ? 'red' : null} label='拒绝' />

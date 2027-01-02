@@ -27,6 +27,7 @@ import {
   galleryVotesForPhoto,
   memberHasSubmitted,
   memberHasVoted,
+  nextUpdatedAt,
   voteCountByPhoto,
   type Gallery,
   type Vote,
@@ -328,7 +329,7 @@ export function poolUpdateGallery(
   const gallery = checkGallery({
     ...current,
     ...input,
-    updated_at: now,
+    updated_at: nextUpdatedAt(current.updated_at, now),
   })
 
   return {
@@ -467,7 +468,7 @@ export function poolAddPhoto(
   const next_gallery = checkGallery({
     ...gallery,
     photos: gallery.photos.set(photo.id, photo),
-    updated_at: now,
+    updated_at: nextUpdatedAt(gallery.updated_at, now),
   })
 
   return {
@@ -532,7 +533,7 @@ export function poolAddPhotoReserved(
   const next_gallery = checkGallery({
     ...gallery,
     photos: gallery.photos.set(photo.id, photo),
-    updated_at: now,
+    updated_at: nextUpdatedAt(gallery.updated_at, now),
   })
 
   return {
@@ -569,15 +570,7 @@ export function poolSubmitPhotoReserved(
   }
 }
 
-export type PhotoUpdateInput = {
-  index?: number
-  desc?: string
-  src?: string
-  width?: number
-  height?: number
-  has_hdr_optimized?: boolean
-  member_id?: MemberID
-}
+export type PhotoUpdateInput = Partial<Omit<PhotoDraft, 'id'>>
 
 export function poolUpdatePhoto(
   pool: Pool,
@@ -601,6 +594,14 @@ export function poolUpdatePhoto(
     ...(input.height === undefined ? {} : { height: input.height }),
     ...(input.has_hdr_optimized === undefined ? {} : { has_hdr_optimized: input.has_hdr_optimized }),
     ...(input.member_id === undefined ? {} : { member_id: input.member_id }),
+    ...(input.processing_status === undefined ? {} : { processing_status: input.processing_status }),
+    ...(input.average_color === undefined ? {} : { average_color: input.average_color }),
+    ...(input.preview_url === undefined ? {} : { preview_url: input.preview_url }),
+    ...(input.submission_key === undefined ? {} : { submission_key: input.submission_key }),
+    ...(input.submission_fingerprint === undefined ? {} : { submission_fingerprint: input.submission_fingerprint }),
+    ...(input.edit_key === undefined ? {} : { edit_key: input.edit_key }),
+    ...(input.edit_fingerprint === undefined ? {} : { edit_fingerprint: input.edit_fingerprint }),
+    ...(input.processing_failures === undefined ? {} : { processing_failures: input.processing_failures }),
   }
   const next_gallery = galleryUpdatePhoto(now, gallery, photo_id, patch)
   return {

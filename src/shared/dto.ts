@@ -1,4 +1,5 @@
 import type { InstanceConfig } from './config'
+import type { PhotoProcessing } from './photo-processing'
 
 export type ID = number
 export type DateTimeString = string
@@ -18,7 +19,7 @@ export type PublicMemberDTO = Omit<MemberDTO, 'qq_num'> & {
   qq_num: null
 }
 
-export type PhotoDTO = {
+export type PhotoDTO = PhotoProcessing & {
   id: ID
   gallery_id: ID
   member_id: ID
@@ -29,6 +30,7 @@ export type PhotoDTO = {
   width: number
   height: number
   has_hdr_optimized: boolean
+  processing_failures?: number
   thumb: string
   src_url: string
   src_optimized: string
@@ -41,7 +43,7 @@ export type PhotoDTO = {
   updated_at: DateTimeString
 }
 
-export type PublicPhotoDTO = Omit<PhotoDTO, 'member'> & {
+export type PublicPhotoDTO = Omit<PhotoDTO, 'member' | 'processing_failures'> & {
   member: PublicMemberDTO | null
 }
 

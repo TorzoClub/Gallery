@@ -9,6 +9,12 @@
 | 稿件 / 相片 | Photo | 成员投稿的一张图片及其描述。 |
 | 成员 | Member | 参与活动的人，可以是投稿者，也可以是投票者。 |
 | 投稿 | Submission | 成员向某个相册提交相片的行为或结果。 |
+| 投稿意向 | Submission intent | 表单活跃期间让低优先级转换暂时让路的短期租约，不占投稿名额；换图可带 `photo_id`。 |
+| 受理 | Acceptance | 原图和正式 Photo 都已落盘，计入投稿；仅上传临时文件不算受理。换图受理保留原 Photo id 和投票记录，旧图立即失效。 |
+| 显影 | Photo development | 相片在原位从已受理（`RECEIVED`）、缩略图就绪（`THUMB_READY`）到可看大图（`READY`）。 |
+| 换图受理 | Edit acceptance | 对已有投稿调用 `acceptSubmissionEdit`：新原图和 Photo 落盘后返回 `RECEIVED`，旧图 source/派生/预览清理；只改介绍走同步 `updateSubmission`。 |
+| 处理失败 | Processing failure | 非 `READY` 且缩略图或 SDR 连续失败 3 次；公共只暴露 `processing_failed` 并显示“啊哦，图片处理失败”，后台保留 `processing_failures` 和重建。 |
+| 微型预览 | Preview | 缩略图生成前用来占位的小图，长边最多 16px；没有时用平均色或暖灰。 |
 | 投票 | Vote | 成员对相片表达喜欢并计入票数的操作。 |
 | 相片卡片 | PhotoCard | 瀑布流里的一张拍立得（原 PhotoBox），公开页与后台共用；按相片 id 斜贴、错落。 |
 | 横长图竖贴 | sideways | 宽 ÷ 高 ≥ 2 的相片在 PhotoCard 里转 90° 竖着放，纯前端 CSS 旋转；尺寸只能从 `photoCardCover()` 取，见 `docs/designs.md`“横长图竖贴的实现约束”。 |
@@ -35,20 +41,22 @@
 | hash bundle | Hashed bundle | 文件名带内容 hash 的 Vite 产物，可长期强缓存。 |
 | SPA fallback | SPA fallback | 未命中文件的 GET 请求返回 `index.html`，但 API 路径除外。 |
 | UUIDv7 | UUID version 7 | 带时间前缀的 UUID，用作 temp_id，便于按时间清理。 |
+| UUIDv4 | UUID version 4 | 随机 ID；`request_id` 标识一次受理请求，`intent_id` 标识一次投稿意向。 |
 | CRC32 | CRC-32 | 上传文件内容的 32 位校验值，用于生成相片/头像文件名。 |
 | temp_id | Temp ID | 上传后返回的 UUIDv7，对应 `stored-images/temp/<temp_id>.<format>`。 |
 | HEIC/HEIF | HEIC/HEIF | 原始 HEIC 文件作为 source；SDR 由 pillow_heif 解码，Apple HDR gain map 由 apple-hdr-heic 处理。 |
 | optimized | Optimized image | 相片的全尺寸 AVIF；SDR 文件名为 source basename 加 `-sdr`，HDR source 另有 `-hdr`，位于 `stored-images/optimized/`。 |
 | avif_source_quality | AVIF source quality | optimized 全尺寸 AVIF 的质量配置，默认 75。 |
-| has_hdr_optimized | Has HDR optimized | 上一次 prepare / 后台重建时记录的 HDR optimized 持久化标志；不是每次请求实时读盘。 |
-| instance hash | Instance hash | 当前 instance_config 的 CRC32，用作派生图 URL 的 `?v` 缓存版本。 |
+| has_hdr_optimized | Has HDR optimized | 上一次生成或重建时记录的 HDR optimized 持久化标志；不是每次请求实时读盘。 |
+| instance hash | Instance hash | 当前 instance_config 与图片派生常量（`AVIF_MAX_DIMENSION`、`MIN_DERIVED_SHORT_EDGE`）的 CRC32，用作派生图 URL 的 `?v` 缓存版本。 |
 | ClientPool | ClientPool | 公开页使用的 Pool 快照；活动期使用 `GalleryInEvent` 屏蔽成员和投票记录；`ClientMember.qq_num` 固定为 null。 |
 | GalleryInEvent | GalleryInEvent | 活动期相册，含 `in_event: true`，不含 `vote_records`，照片不带成员 ID。 |
 | PublicMemberDTO | Public member DTO | public query 返回的成员信息，`qq_num` 固定为 null；Admin 的 `MemberDTO` 保留 QQ。 |
 | storage schema | Storage schema | storage 数据格式版本；当前为 v2，v1 需要通过 `pnpm update-storage` 升级。 |
 | version_time | Version time | ClientPool 生成时间戳，保留为快照元数据；SSE 不用它判断新旧。 |
 | SSE | Server-Sent Events | 服务器推送长连接；公开页推送 photos/members 分类，Admin 推送完整 AdminPool。 |
-| SSE 阻塞 | SSE application block | 投稿提交期间暂停把公开页 SSE 更新应用到 UI，但不断开连接；成功切到“大感谢”后 2000ms 释放并合并缓存。 |
+| 延迟上墙 | Delayed appearance | 本人投稿/换图的结果等到彩炮开始（`ThanksImage` 的 `animationstart`）才应用；换图时本人继续看到旧图，服务端和其他观众在受理时已撤旧图；其他相片和成员的 SSE 不受影响。 |
+| 替换标记 | pending-replacements | 换图受理时记录旧 source/旧预览的清理标记；提交后删除旧文件，崩溃重启时按当前 Pool 补完，不单独清空。 |
 | updated_at | Updated at | item 最后更新时间；客户端收到 SSE 后按 id + updated_at 合并，保留较新版本。 |
 | Pool JSON raw | Pool JSON raw | Pool 更新后生成一次的序列化快照缓存，所有 SSE 连接复用。 |
 | image_processing_effort | Image processing effort | 所有图片处理的 CPU effort 配置，默认 8。 |

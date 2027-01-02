@@ -10,15 +10,19 @@ import { Signal, timeout } from 'vait'
 import { LoadingMask } from 'components/LoadingMask'
 import PhotoCreateOrEdit from './PhotoCreateOrEdit'
 import SubmittedPhotoCard from './SubmittedPhotoCard'
+import ThanksCelebration from './ThanksCelebration'
 
 import image_同装同装 from '../../assets/同装 同装.png'
+import image_big_thanks from './big_thanks.jpeg'
 import { getClientPoolState } from 'pool/store'
-import { submittedPhotoView, type GalleryView, type PhotoView } from 'pool/view'
+import { memberMap } from 'pool/selectors'
+import { toPhotoView, type GalleryView, type PhotoView } from 'pool/view'
 import { thunkify } from 'ramda'
 import { dateDiffInDays, isInvalidDate, isNextMonth, isNextWeek, monthDiff, stringifyWeekDay } from 'utils/date'
 import { signal_critical_error } from 'signals'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { playTextBlip } from '@/utils/text-audio'
+import { playThanksPopperSound } from 'utils/access-audio'
 import Spinner from '../Spinner'
 
 type InitArgs = {
@@ -31,34 +35,27 @@ export function init(init_args : InitArgs) {
     const [ failure, setFailure ] = useState<Error | null>(null)
     const [ loading, setLoading ] = useState(false)
 
-    const submission_store = useSubmissionStore()
-    console.log('submission_store', submission_store)
-
     return (
       <div style={{ position: 'relative', height: '100px', display: 'flex', justifyContent: 'center', alignItems: 'center', flexDirection: 'column' }}>
         <div style={{ width: '200px' }}>
           <WaitingInputFrame
             initFocus={false}
             isFailure={Boolean(failure)}
-            disabled={false}
+            disabled={loading}
             placeholder="输入你的 QQ 号"
-            handleInputChange={() => {
-              console.log('handleInputChange')
-              setFailure(null)
-            }}
+            handleInputChange={() => setFailure(null)}
             handlesubmitDetect={async (qq_num) => {
-              console.log('handlesubmitDetect')
               setLoading(true)
               try {
                 const [confirmResult] = await Promise.all([confirmMember(Number(qq_num)), timeout(1500)])
                 if (confirmResult) {
-                  // ctx.stored_qq_num = qq_num
                   useSubmissionStore.setState({ qq_num })
-                  // submission_store.setQQNum(qq_num)
                   await p.loginSuccess(qq_num)
                 } else {
                   setFailure(new Error('朋友，你这个Q号不对，再看看？'))
                 }
+              } catch (error) {
+                setFailure(error instanceof Error ? error : new Error(String(error)))
               } finally {
                 setLoading(false)
               }
@@ -135,28 +132,47 @@ export function init(init_args : InitArgs) {
       })
     } else {
       return componentScript([], ({ changeScript }) => {
-        return <PhotoCreateOrEdit onUpdateDone={() => {
-          changeScript(script_大感谢())
+        return <PhotoCreateOrEdit onUpdateDone={(_photo, reveal) => {
+          changeScript(script_大感谢(reveal))
         }} />
       })
     }
   }
 
-  const THANKS_TEXT = '大感谢'
-  const THANKS_WAITTIME = 300
-
-  // 新相片由 SSE 推到瀑布流，贴上来的动画也由它触发（见 Gallery 的 usePhotoPresence），这里只说谢谢
-  const script_大感谢 = () => {
-    return componentScript([], () => {
-      return (
-        <TextContentEffect
-          textContent={THANKS_TEXT}
-          showContentWaittime={THANKS_WAITTIME}
-          showClassName={s.ThanksShow}
-          hideClassName={s.ThanksHide}
-        />
-      )
-    })
+  // 新相片由 SSE 推到瀑布流，贴上来的动画也由它触发（见 Gallery 的 usePhotoPresence），这里只显示感谢图。
+  // reveal 在彩炮真正喷出的 animationstart 释放延迟上墙；不另设固定定时器。
+  const script_大感谢 = (reveal?: () => void) => {
+    return {
+      ...componentScript([], () => {
+        const [celebration_id, setCelebrationId] = useState(0)
+        const revealed = useRef(false)
+        const onCelebrationStart = () => {
+          if (revealed.current) return
+          revealed.current = true
+          reveal?.()
+        }
+        return (
+          <>
+            <img
+              className={s.ThanksImage}
+              src={image_big_thanks}
+              alt="大感谢"
+              width={1152}
+              height={864}
+              data-thanks-image
+              onAnimationStart={() => {
+                playThanksPopperSound()
+                setCelebrationId(id => id + 1)
+                onCelebrationStart()
+              }}
+              onError={onCelebrationStart}
+            />
+            {celebration_id > 0 && <ThanksCelebration key={celebration_id} />}
+          </>
+        )
+      }),
+      bare: true,
+    }
   }
 
   const script_PhotoCreateOrEditWithTitle = (title: string, type: 'CREATE' | 'EDIT', immediately = false) => componentScript([], ({ changeScript }) => {
@@ -175,8 +191,8 @@ export function init(init_args : InitArgs) {
       </div>
       {
         (show_form || immediately) && (
-          <PhotoCreateOrEdit onUpdateDone={() => {
-            changeScript(script_大感谢())
+          <PhotoCreateOrEdit onUpdateDone={(_photo, reveal) => {
+            changeScript(script_大感谢(reveal))
           }} />
         )
       }
@@ -364,6 +380,7 @@ export function init(init_args : InitArgs) {
     })
   }
   const select_我说说的你怎么就当真了 = () => select('我说说的你怎么就当真了？', componentScript([], ({ changeScript }) => {
+    const form = useMemo(() => script_PhotoCreateOrEditWithTitle('好吧，那你就再重新投稿咯', 'CREATE'), [])
     useEffect(() => {
       useSubmissionStore.setState({ photo: null })
     }, [])
@@ -371,7 +388,7 @@ export function init(init_args : InitArgs) {
     return (
       <>
         <RenderContent
-          Content={script_PhotoCreateOrEditWithTitle('好吧，那你就再重新投稿咯', 'CREATE').Content}
+          Content={form.Content}
           changeScript={changeScript}
           showContentWaittime={0}
         />
@@ -460,7 +477,14 @@ export function init(init_args : InitArgs) {
         if (pool_state.status !== 'ready') {
           throw new Error('ClientPool 尚未加载完成')
         }
-        const my_submission = submittedPhotoView(pool_state.pool, member_view)
+        if (member_view.active_gallery_id !== gallery_id) {
+          throw new Error('当前活动已变更，请刷新页面')
+        }
+        // SSE 可能落后于成员查询，不能把尚未上墙的稿件当成可新投稿。
+        const submitted = member_view.submitted_photo
+        const my_submission = submitted === null ? null : toPhotoView(
+          pool_state.pool, gallery_id, { ...submitted, member_id: null }, memberMap(pool_state.pool), member_view,
+        )
         useSubmissionStore.setState({ photo: my_submission })
         return my_submission
       }

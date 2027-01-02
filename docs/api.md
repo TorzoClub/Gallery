@@ -40,7 +40,7 @@
 | `POST` | `/upload-image` | 上传图片到临时目录 |
 | `GET` | `/images/source/:file` | 原图 |
 | `GET` | `/images/optimized/:file` | 全尺寸 SDR/HDR AVIF；始终返回 image/avif |
-| `GET` | `/images/thumb/:file` | SDR 缩略图；始终返回 image/avif |
+| `GET` | `/images/thumb/:file` | SDR 缩略图 `image/avif`；微型预览 `preview-….png` 为 `image/png` |
 | `GET` | `/healthz` | 健康检查 |
 | `GET` | `/events/pool` | 公开页 SSE：照片、成员分类更新 |
 | `GET` | `/admin/events/pool` | Admin SSE：完整 AdminPool 更新，需要 Bearer token |
@@ -64,12 +64,42 @@
 
 | action | payload | 返回 |
 |---|---|---|
-| `submitPhoto` | `{ gallery_id, qq_num, desc, temp_id }` | Photo |
-| `updateSubmission` | `{ photo_id, qq_num, desc?, temp_id? }` | Photo |
-| `cancelSubmission` | `{ photo_id, qq_num }` | Photo |
+| `acceptSubmission` | `{ gallery_id, qq_num, desc, temp_id, request_id: UUIDv4, preview?: { width: number, height: number, rgb: string } }` | `PublicPhotoDTO`，原图和正式相片落盘后返回 |
+| `acceptSubmissionEdit` | `{ photo_id, qq_num, desc?, temp_id, request_id: UUIDv4, preview?: { width: number, height: number, rgb: string } }` | `PublicPhotoDTO`，新原图和正式相片落盘后返回，旧图立即失效 |
+| `submissionIntent` | `{ gallery_id, qq_num, intent_id: UUIDv4, release: boolean, photo_id?: number }` | `{ ok: boolean }` |
+| `submitPhoto` | `{ gallery_id, qq_num, desc, temp_id }` | `PublicPhotoDTO`，保留同步生成派生图的旧流程 |
+| `updateSubmission` | `{ photo_id, qq_num, desc?, temp_id? }` | `PublicPhotoDTO`，保留同步流程；只改介绍时即时返回 |
+| `cancelSubmission` | `{ photo_id, qq_num }` | `PublicPhotoDTO` |
 | `vote` | `{ gallery_id, qq_num, photo_ids }` | Vote 结果 |
 
 `temp_id` 来自 `/upload-image`。投稿和投票受相册时间窗口、每人一次投稿、`vote_limit` 等规则限制。
+
+### 新投稿
+
+1. `/explore` 确认成员可投稿后，用 `submissionIntent` 提示服务端优先处理新稿。开始和续租都传 `release: false`，同一表单沿用 `intent_id`；提交或离开时传 `true`。租期 60 秒，表单活跃时每 20 秒续租，连续阻塞低优先级任务最多 5 分钟。意向失效不影响受理。
+2. 上传拿到 `temp_id` 后调用 `acceptSubmission`。截止时间看受理请求到达服务端的时刻；确认 QQ、登记意向、开始上传都不占名额。`preview` 可省略；宽高为 1–16 的整数，`rgb` 是原始 RGB 的标准 Base64，解码后恰好 `width × height × 3` 字节，最多 768 字节。
+3. 受理成功不等图片转换，返回的 `PublicPhotoDTO.member` 为 `null`。受理和意向登记请求使用 10 秒客户端超时；受理结果不明时自动用同一 `request_id` 原样重试一次，仍不确定时可点「确认投稿」，不用重新上传。同键不同内容返回 `409 CONFLICT`，已撤回的稿件不会重建。
+
+### 换图受理
+
+1. `/explore` 编辑已有投稿并选择新图时，用带 `photo_id` 的 `submissionIntent` 提示服务端优先处理这次换图；已有投稿不阻止换图意向，仍校验作者、相册和投稿期。只改介绍不发换图意向、不进入受理。
+2. 上传拿到 `temp_id` 后调用 `acceptSubmissionEdit`。截止时间看换图请求到达服务端的时刻；受理成功时新原图和 Photo 记录落盘，`processing_status` 重置为 `RECEIVED`，id、index、member、原投稿的 `submission_key/fingerprint` 和投票记录保留，失败计数清零。旧 source、派生图、微型预览随后立即删除，旧图片 URL 返回 404；不回滚旧图。
+3. `desc` 省略时保留当前描述。新图和旧图字节完全相同时短路为无变化：不改 `src`、不重置处理状态、不重新排队，消费临时文件并记录本次幂等键。
+4. 换图受理和换图意向同样使用 10 秒客户端超时；结果不明时用同一 `request_id` 原样重试一次，仍不确定时可点「确认修改」，不重新上传。相同 `request_id` + 相同 payload 的重放返回当前相片，即使已过投稿截止也可确认；同键不同内容或已被其他请求使用返回 `409 CONFLICT`。后续换图覆盖后，旧请求重试不会回滚当前数据（其临时文件已被消费，会按临时文件失效失败）。
+5. 换图受理不等图片转换。缩略图沿用 P0、SDR P1、HDR P2 队列；同一相片正在处理时再次换图，会取消该相片旧的转换任务（包括正在跑的旧 P0），不计失败；其他相片的 P0 仍同级 FIFO。
+6. 换图期间旧图清理由 `pending-receipts/` 与 `pending-replacements/` 共同保证崩溃恢复；不要手动清空这两个目录。
+
+### 相片处理状态
+
+`PhotoDTO` 和 `ClientPhotoBase` 都有 `processing_status`、`average_color`（`string | null`，如 `#a9b8c4`）、`preview_url`（`string | null`，指向 `/images/thumb/preview-….png`）和 `processing_failed`（boolean）。Pool 和 SSE 不传原始 RGB。
+
+- `RECEIVED`：已计入投稿，可下载原图；缩略图还没生成。
+- `THUMB_READY`：缩略图可用，仍不能打开大图。
+- `READY`：SDR 大图可用，HDR 已生成、不适用或已回退到 SDR。
+
+`processing_failed` 只在相片非 `READY` 且 `processing_failures >= 3` 时为 `true`（缩略图或 SDR 连续失败已停止自动重试）；公共页据此显示“啊哦，图片处理失败”，不返回失败次数和错误细节。后台仍返回 `processing_failures` 并可用 `adminRefreshThumb` 重建；再次换图受理、阶段成功或后台重建成功都会清零失败并恢复 `processing_failed: false`。HDR 失败回退 SDR 不算失败。抢占、取消旧换图任务也不算失败。
+
+`PhotoDTO` 的 `thumb`、`thumb_url`、`src_optimized` 保持 `string`，未就绪时为 `''`，不能拿空串发请求。投稿期内可编辑、撤回；投票期从 `RECEIVED` 起就能投票，状态变化不重置选择或已投记录。
 
 ### ClientPool
 
@@ -130,6 +160,7 @@ data: {"members":[...]}
 
 - 按 item `id` 匹配
 - incoming `updated_at` 更新时才覆盖
+- 相片状态推进时 `updated_at` 严格递增；重连可能直接收到 `READY`，不轮询、不等中间状态
 - 完整分类快照中不存在的 photo/member 视为删除
 - 未变化的 photo/member/Gallery 对象保持原引用，避免瀑布流重建
 
@@ -228,6 +259,7 @@ payload: {}
 ```
 
 - `galleries` 是完整的 `AdminGalleryDTO`，包含相片和 `vote_records`。
+- 后台相片显示 `processing_failures`；连续失败 3 次停止自动重试，仍未完成可用 `adminRefreshThumb` 重建。
 - `members` 是完整 `MemberDTO`，Admin 可以看到真实 QQ。
 - `instance_config` 是完整 instance 配置，新 AdminConsole 的初始设置直接来自这里。
 - 修改设置仍走 `adminUpdateInstanceConfig`；当前配置直接使用 `adminFetchPool` 返回的 `instance_config`。
@@ -318,6 +350,8 @@ right.event_start <= left.event_end
 
 `POST /upload-image` 使用 `multipart/form-data`，字段名为 `file` 或 `image`。
 
+前端上传用 XHR（`timeout = 0`，不设客户端超时），普通 dispatch 请求的客户端超时为 360 秒。上传仍需等待文件传输和元数据校验，拿到临时文件不算投稿成功。
+
 成功返回：
 
 ```json
@@ -348,7 +382,7 @@ right.event_start <= left.event_end
 ```text
 GET /images/source/:file       # 原图原始字节
 GET /images/optimized/:file    # SDR/HDR AVIF 全尺寸图
-GET /images/thumb/:file        # SDR AVIF 缩略图
+GET /images/thumb/:file        # SDR AVIF 缩略图或 PNG 微型预览
 ```
 
 响应带强缓存：
@@ -375,10 +409,13 @@ thumb/avatar-<member-id>-<crc32>.avif
 
 头像 thumb 内容为 SDR AVIF。
 
-`PhotoDTO` 的 `src` / `src_url` 指向 source 原图；`src_optimized` 是 SDR 全尺寸图，`src_optimized_hdr` 是 HDR 全尺寸图（没有时为 `null`），`thumb` 是 SDR 缩略图；三者都带版本参数：
+`PhotoDTO` 的 `src` / `src_url` 指向 source 原图；`src_optimized` 是 SDR 全尺寸图，`src_optimized_hdr` 是 HDR 全尺寸图（没有时为 `null`），`thumb` 是 SDR 缩略图。以下是 `READY` 相片的部分字段：
 
 ```json
 {
+  "processing_status": "READY",
+  "average_color": null,
+  "preview_url": null,
   "src_url": "http://localhost:7001/images/source/photo-2-3-4a9b66db.jpg",
   "src_optimized": "http://localhost:7001/images/optimized/photo-2-3-4a9b66db-sdr.avif?v=5a493005",
   "src_optimized_hdr": "http://localhost:7001/images/optimized/photo-2-3-4a9b66db-hdr.avif?v=5a493005",
@@ -389,9 +426,9 @@ thumb/avatar-<member-id>-<crc32>.avif
 ```
 
 - `thumb_url` 是 `thumb` 的同值兼容别名。
-- `?v=` 来自 `Instance.getInstanceHash()`，即当前 `instance_config` 的 CRC32；配置变化后 URL 变化，避免浏览器继续使用旧的 immutable 缓存。
+- `?v=` 来自 `Instance.getInstanceHash()`，即当前 `instance_config` 与图片派生常量（`AVIF_MAX_DIMENSION`、`MIN_DERIVED_SHORT_EDGE`）的 CRC32；配置或这些常量变化后 URL 变化，避免浏览器继续使用旧的 immutable 缓存。
 - 头像 `avatar_thumb_url` 同样带 `?v=`。
-- `has_hdr_optimized` 是上一次 prepare / 后台重建时记录的持久化标志，不是每次请求实时读盘；没有 HDR 时为 `false`，`src_optimized_hdr` 为 `null`。
+- `has_hdr_optimized` 是生成或重建时记录的持久化标志，不是每次请求实时读盘；没有 HDR 时为 `false`，`src_optimized_hdr` 为 `null`。
 - HDR 只从 PQ/HLG CICP、JPEG/AVIF gain map 或 HEIC Apple HDR gain map 生成；10-bit SDR 和没有 CICP 的 16-bit 图不生成 HDR。详见 [images.md#hdr](images.md#hdr)。
 - 旧的 `-hdr.avif` 文件会在重建时按新结果清理或更新。
 

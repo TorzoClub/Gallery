@@ -1,6 +1,7 @@
 import { avatarThumbFilename, photoThumbFilename, photoVariantFilename } from '../common/image-name'
 import { type EnvConfig } from '../config'
 import type { InstanceConfig } from '../../shared/config'
+import { publicPhotoProcessing } from '../../shared/photo-processing'
 import {
   galleryCanSubmission,
   galleryInEvent,
@@ -81,8 +82,9 @@ export function publicMemberDto(
 }
 
 function publicPhotoDtoFromDto(photo: PhotoDTO): PublicPhotoDTO {
+  const { processing_failures: _discarded, ...visible } = photo
   return {
-    ...photo,
+    ...visible,
     member: photo.member === null
       ? null
       : { ...photo.member, qq_num: null },
@@ -125,7 +127,7 @@ export function adminGalleryDto(options: {
   now: Date
 }): AdminGalleryDTO {
   return {
-    ...galleryDto(options),
+    ...galleryDto({ ...options, include_processing_failures: true }),
     vote_records: options.gallery.vote_records.map(vote => voteDto(options.gallery, vote)).toArray(),
   }
 }
@@ -173,15 +175,20 @@ export function photoDto(options: {
   instance_hash: string
   voted?: boolean
   hide_member?: boolean
+  include_processing_failures?: boolean
 }): PhotoDTO {
   const { pool, gallery, photo, env, instance_hash } = options
   const member = findMemberByIdOrNull(pool, photo.member_id)
-  const thumb = photoThumbFilename(photo.src)
-  const optimized = photoVariantFilename(photo.src, 'sdr')
-  const optimized_hdr = photo.has_hdr_optimized
+  const processing = publicPhotoProcessing(photo)
+  const thumb_url = processing.processing_status === 'RECEIVED'
+    ? ''
+    : imageUrl(env, 'thumb', photoThumbFilename(photo.src), instance_hash)
+  const optimized = processing.processing_status === 'READY'
+    ? imageUrl(env, 'optimized', photoVariantFilename(photo.src, 'sdr'), instance_hash)
+    : ''
+  const optimized_hdr = processing.has_hdr_optimized
     ? imageUrl(env, 'optimized', photoVariantFilename(photo.src, 'hdr'), instance_hash)
     : null
-  const thumb_url = imageUrl(env, 'thumb', thumb, instance_hash)
   const hide_member = options.hide_member === true
 
   return {
@@ -194,10 +201,13 @@ export function photoDto(options: {
     format: photo.format,
     width: photo.width,
     height: photo.height,
-    has_hdr_optimized: photo.has_hdr_optimized,
+    ...processing,
+    ...(options.include_processing_failures && photo.processing_failures !== undefined
+      ? { processing_failures: photo.processing_failures }
+      : {}),
     thumb: thumb_url,
     src_url: imageUrl(env, 'source', photo.src),
-    src_optimized: imageUrl(env, 'optimized', optimized, instance_hash),
+    src_optimized: optimized,
     src_optimized_hdr: optimized_hdr,
     thumb_url,
     vote_count: voteCountByPhoto(gallery, photo.id),
@@ -216,6 +226,7 @@ export function galleryDto(options: {
   now: Date
   member?: Member
   hide_member?: boolean
+  include_processing_failures?: boolean
 }): GalleryDTO {
   const { pool, gallery, env, instance_hash, now, member } = options
   const voted_photo_ids = new Set(
@@ -232,6 +243,7 @@ export function galleryDto(options: {
     photo,
     env,
     instance_hash,
+    include_processing_failures: options.include_processing_failures,
     hide_member: options.hide_member,
     voted: member === undefined ? undefined : voted_photo_ids.has(photo.id),
   }))

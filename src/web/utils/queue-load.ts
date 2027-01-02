@@ -1,12 +1,13 @@
 import { useId, useMemo } from 'react'
 import useSWR from 'swr'
 import { createImageQueue, type ImageLoadResult } from './image-queue'
+import { triggerCriticalImageLoad } from './critical-image'
 
 import download from './download'
 
 export const global_queue = createImageQueue({
   load: async (src) => {
-    const blob = await download({ url: src })
+    const blob = await triggerCriticalImageLoad(() => download({ url: src }))
     return { blob, blobUrl: URL.createObjectURL(blob) }
   },
 })

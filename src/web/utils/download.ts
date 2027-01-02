@@ -1,6 +1,7 @@
 export type Opts = {
   url: string
   headers?: HeadersInit,
+  signal?: AbortSignal,
   onProgress?: (info: { loaded: number, total: number, percent: number }) => void
 }
 
@@ -10,10 +11,11 @@ export default async function download(opts: Opts): Promise<Blob> {
   const {
     url,
     headers = {},
+    signal,
     onProgress,
   } = opts
 
-  const res = await fetch(url, { headers, redirect: 'manual', credentials: 'omit' })
+  const res = await fetch(url, { headers, redirect: 'manual', credentials: 'omit', signal })
 
   if (res.status === 0) {
     throw new Error('network error: res.status = 0')

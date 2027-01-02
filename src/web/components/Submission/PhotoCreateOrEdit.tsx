@@ -21,6 +21,7 @@ import { createFeedTicker, playAccessGrantedSound } from 'utils/access-audio'
 
 import s from './PhotoCreateOrEdit.module.scss'
 import { LoadingMask } from 'components/LoadingMask'
+import { criticalImageQueue } from 'utils/critical-image'
 import { global_queue, useQueueload } from 'utils/queue-load'
 import { PhotoCardPaper, photoCardBottomMin, photoCardCover, photoCardFrame } from 'components/PhotoCard'
 
@@ -123,7 +124,10 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
     try {
       let uploaded
       if (selected && !pending) {
-        uploaded = await uploadImage(selected.file, { onProgress: feed?.onProgress })
+        uploaded = await criticalImageQueue(() => uploadImage(selected.file, {
+          onProgress: feed?.onProgress,
+          signal,
+        }))
       }
       if (signal.aborted) return
       // 无可计算长度的上传也会走到这里；手动确认复用已上传的文件。

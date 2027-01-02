@@ -11,9 +11,9 @@ import { LoadingMask } from 'components/LoadingMask'
 import PhotoCreateOrEdit from './PhotoCreateOrEdit'
 import SubmittedPhotoCard from './SubmittedPhotoCard'
 import ThanksCelebration from './ThanksCelebration'
+import { THANKS_IMAGE_FALLBACK, getPreloadedThanksImage, preloadThanksImage } from './thanks-image'
 
 import image_同装同装 from '../../assets/同装 同装.png'
-import image_big_thanks from './big_thanks.jpeg'
 import { getClientPoolState } from 'pool/store'
 import { memberMap } from 'pool/selectors'
 import { toPhotoView, type GalleryView, type PhotoView } from 'pool/view'
@@ -155,7 +155,7 @@ export function init(init_args : InitArgs) {
           <>
             <img
               className={s.ThanksImage}
-              src={image_big_thanks}
+              src={getPreloadedThanksImage() ?? THANKS_IMAGE_FALLBACK}
               alt="大感谢"
               width={1152}
               height={864}
@@ -491,6 +491,9 @@ export function init(init_args : InitArgs) {
 
       const select_是的吧我要参加 = (): Select => (
         select('是的吧我要参加', componentScript([], ({ changeScript }) => {
+          useEffect(() => {
+            void preloadThanksImage()
+          }, [])
           return (
             <RequestInputQQNumber loginSuccess={async () => {
               const my_submission = await updateMySubmission()

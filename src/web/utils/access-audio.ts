@@ -1,9 +1,10 @@
 /**
- * 门禁和投稿机的声音。共用用户按键时解锁的上下文，进纸完成后也能播放开锁成功音。
+ * 门禁、投稿机和感谢拉炮的声音。共用用户按键时解锁的上下文，进纸完成后也能播放开锁成功音。
  * 全部用振荡器实时合成，像小喇叭孔里出来的蜂鸣器声；AudioContext 不可用时静默降级。
  */
 
 let audioContext: AudioContext | null = null
+let noiseBuffer: AudioBuffer | null = null
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') {
@@ -22,6 +23,19 @@ function getAudioContext(): AudioContext | null {
     return null
   }
   return audioContext
+}
+
+function getNoiseBuffer(context: AudioContext): AudioBuffer {
+  if (noiseBuffer !== null) {
+    return noiseBuffer
+  }
+  const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * 0.2), context.sampleRate)
+  const data = buffer.getChannelData(0)
+  for (let index = 0; index < data.length; index += 1) {
+    data[index] = Math.random() * 2 - 1
+  }
+  noiseBuffer = buffer
+  return buffer
 }
 
 /** 一个蜂鸣器音：方波过低通（去掉刺耳的高次谐波），2ms 起音，到 duration 结束时衰减完 */
@@ -119,6 +133,40 @@ export function playAccessGrantedSound(): void {
   play((context, now) => {
     beep(context, context.destination, { at: now, frequency: 1046.5, duration: 0.11, volume: 0.09, cutoff: 3200 })
     beep(context, context.destination, { at: now + 0.15, frequency: 1568, duration: 0.11, volume: 0.09, cutoff: 3200 })
+  })
+}
+
+/** 大感谢拉炮：一声短促的“啪”。高通白噪声的裂响叠一个下沉的三角波爆点，约 190ms。 */
+export function playThanksPopperSound(): void {
+  play((context, now) => {
+    const noise = context.createBufferSource()
+    const filter = context.createBiquadFilter()
+    const noiseGain = context.createGain()
+    noise.buffer = getNoiseBuffer(context)
+    filter.type = 'highpass'
+    filter.frequency.setValueAtTime(1800, now)
+    filter.Q.value = 0.7
+    noiseGain.gain.setValueAtTime(0.0001, now)
+    noiseGain.gain.linearRampToValueAtTime(0.24, now + 0.002)
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09)
+    noise.connect(filter)
+    filter.connect(noiseGain)
+    noiseGain.connect(context.destination)
+    noise.start(now, Math.random() * 0.05)
+    noise.stop(now + 0.1)
+
+    const thump = context.createOscillator()
+    const thumpGain = context.createGain()
+    thump.type = 'triangle'
+    thump.frequency.setValueAtTime(210, now)
+    thump.frequency.exponentialRampToValueAtTime(60, now + 0.14)
+    thumpGain.gain.setValueAtTime(0.0001, now)
+    thumpGain.gain.linearRampToValueAtTime(0.3, now + 0.004)
+    thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17)
+    thump.connect(thumpGain)
+    thumpGain.connect(context.destination)
+    thump.start(now)
+    thump.stop(now + 0.19)
   })
 }
 

@@ -10,6 +10,7 @@ import { Signal, timeout } from 'vait'
 import { LoadingMask } from 'components/LoadingMask'
 import PhotoCreateOrEdit from './PhotoCreateOrEdit'
 import SubmittedPhotoCard from './SubmittedPhotoCard'
+import ThanksCelebration from './ThanksCelebration'
 
 import image_同装同装 from '../../assets/同装 同装.png'
 import image_big_thanks from './big_thanks.jpeg'
@@ -21,6 +22,7 @@ import { dateDiffInDays, isInvalidDate, isNextMonth, isNextWeek, monthDiff, stri
 import { signal_critical_error } from 'signals'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { playTextBlip } from '@/utils/text-audio'
+import { playThanksPopperSound } from 'utils/access-audio'
 import Spinner from '../Spinner'
 
 type InitArgs = {
@@ -141,15 +143,23 @@ export function init(init_args : InitArgs) {
   const script_大感谢 = () => {
     return {
       ...componentScript([], () => {
+        const [celebration_id, setCelebrationId] = useState(0)
         return (
-          <img
-            className={s.ThanksImage}
-            src={image_big_thanks}
-            alt="大感谢"
-            width={1152}
-            height={864}
-            data-thanks-image
-          />
+          <>
+            <img
+              className={s.ThanksImage}
+              src={image_big_thanks}
+              alt="大感谢"
+              width={1152}
+              height={864}
+              data-thanks-image
+              onAnimationStart={() => {
+                playThanksPopperSound()
+                setCelebrationId(id => id + 1)
+              }}
+            />
+            {celebration_id > 0 && <ThanksCelebration key={celebration_id} />}
+          </>
         )
       }),
       bare: true,

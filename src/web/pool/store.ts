@@ -74,6 +74,13 @@ export function beginSubmissionPhotoDelay(gallery_id: number, crc32: number) {
   return submission_gate.begin(gallery_id, crc32, new Set(gallery?.photos.map(photo => photo.id)))
 }
 
+export function beginSubmissionEditDelay(gallery_id: number, photo_id: number) {
+  const gallery = state.status === 'ready' ? state.pool.galleries.find(item => item.id === gallery_id) : null
+  const index = gallery?.photos.findIndex(photo => photo.id === photo_id) ?? -1
+  const old_photo = index >= 0 ? gallery?.photos[index] ?? null : null
+  return submission_gate.beginEdit(gallery_id, photo_id, old_photo, index)
+}
+
 function applyVisibleGalleryPhotos(update: ClientPhotosEvent): void {
   // 在首份照片快照到达时才切换代次，重连期间补回的照片不是刚上墙的新稿。
   if (awaiting_snapshot) {

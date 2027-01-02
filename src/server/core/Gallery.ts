@@ -282,7 +282,7 @@ export function galleryUpdatePhoto(
   }
   const next_photo = checkPhoto({
     ...current,
-    // 换图走同步生成路径，即使新文件与原图同名也要清除旧任务的数据。
+    // 换图时先清除旧图的派生状态；快速换图会在同一 patch 里显式写回 RECEIVED 与新预览。
     ...(patch.src === undefined ? {} : {
       processing_status: 'READY' as const,
       processing_failures: 0,

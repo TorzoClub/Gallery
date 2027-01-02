@@ -47,6 +47,13 @@ describe('processing photo on the wall', () => {
     expect(syncPaper(idle, ready, false, false, false)).toEqual({ phase: 'replace', green: true })
   })
 
+  it('does not turn a terminally failed thumbnail', () => {
+    const failed = { ...thumb, processing_failed: true }
+    const idle = idlePaper(failed)
+    expect(idle.green).toBe(true)
+    expect(turnPaper(idle, failed, false)).toBe(idle)
+  })
+
   it('discards the frozen face on withdrawal and skips motion with reduced motion', () => {
     const idle = idlePaper(thumb)
     const back = turnPaper(idle, thumb, true)

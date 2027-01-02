@@ -44,9 +44,24 @@ export type SubmissionRequest = {
   preview?: SubmissionPreview
 }
 
+export type SubmissionEditRequest = {
+  photo_id: number
+  qq_num: number
+  desc?: string
+  temp_id: string
+  request_id: string
+  preview?: SubmissionPreview
+}
+
 // 新投稿不等待编码，断线后尽快用原请求确认，不沿用同步图片操作的 360 秒超时。
 export async function acceptSubmission(input: SubmissionRequest): Promise<PublicPhotoDTO> {
   const response = await postJson('mutate/acceptSubmission', { payload: input }, { timeout: 10_000 })
+  return unwrapApiResponse<PublicPhotoDTO>(response.status, response.data)
+}
+
+// 换图同样不等编码；结果不明时用同一 request_id 和原请求确认。
+export async function acceptSubmissionEdit(input: SubmissionEditRequest): Promise<PublicPhotoDTO> {
+  const response = await postJson('mutate/acceptSubmissionEdit', { payload: input }, { timeout: 10_000 })
   return unwrapApiResponse<PublicPhotoDTO>(response.status, response.data)
 }
 
@@ -55,6 +70,7 @@ export async function submissionIntent(input: {
   qq_num: number
   intent_id: string
   release: boolean
+  photo_id?: number
 }): Promise<{ ok: boolean }> {
   const path = 'mutate/submissionIntent'
   if (input.release) {

@@ -167,12 +167,19 @@ QQ number 是成员身份的一部分，创建后不可修改。`adminUpdateMemb
 
 - `/upload-image`：XHR 传输到 100% 不代表校验完成，拿到 `temp_id` 也只表示临时文件已保存。XHR 没有客户端超时，仍要检查文件传输、元数据校验和各层代理的限制。
 - `/explore` 的 LCD 显示进纸进度，最快 5 秒吸完；状态显示「确认中」且 LCD 已亮满时，可能还在等待上传校验或服务器确认。绿灯亮起表示已成功，停留 3 秒再滚到页顶显示“大感谢”。这段时间不占用投稿请求。
-- `/mutate/acceptSubmission`：不等转换队列。响应丢失时，用同一 `request_id` 和原请求内容重试确认，别先换键或重新上传。原图和正式相片都落盘才算投稿成功。
-- 普通 dispatch 的客户端超时为 360 秒。旧 `submitPhoto`、换图和后台重建仍同步等待排队和编码；客户端断开不代表服务端任务已取消。
+- `/mutate/acceptSubmission` 和 `/mutate/acceptSubmissionEdit`：都不等转换队列。响应丢失时，用同一 `request_id` 和原请求内容重试确认，别先换键或重新上传；换图重试按钮是「确认修改」。原图和正式相片都落盘才算受理成功。
+- 本人墙上的结果在彩炮开始（`ThanksImage` 的 `animationstart`）时才更新，不再固定等 2 秒：已在页顶、滚动回顶 600ms 或减少动态效果都会自然改变到达时间。本人切到后台、离开或请求失败会解除延迟；刷新直接看服务端最新状态。若一直看不到“大感谢”，按上面区分是上传/受理未完成，还是感谢图动画没有开始。
+- 普通 dispatch 的客户端超时为 360 秒。旧 `submitPhoto`、带图的同步 `updateSubmission` 和后台重建仍同步等待排队和编码；客户端断开不代表服务端任务已取消。
+
+## 换图后旧图、失败与处理中
+
+- 换图受理成功时旧图 source、派生图和微型预览立即删除，旧图片 URL 在源站返回 404；浏览器或 CDN 已经缓存的副本无法追回。旧图不会作为回滚保留。
+- 新图连续失败 3 次后，公共页把“正在准备中”的封面标签换成“啊哦，图片处理失败”；有缩略图时保留缩略图，卡片不可点击/翻面但可投磁粒或下载新原图。确认最新 ClientPool 的 `processing_failed` 和后台 `processing_failures`；排除磁盘、原图、编码工具问题后在后台用“重新生成图片”重建，投稿期内作者也可再次换图。
+- 旧图仍在 PROCESSING 时再次换图会取消该相片旧的转换任务（包括旧 P0），新缩略图从新原图重新排队，取消不计失败；其他相片的 P0 仍按同级 FIFO。若任务一直未推进，看 `image task canceled` / `image task preempted` / `image task completed` 日志与队列等待。
 
 ## 大图 404 / optimized 不存在
 
-- 先看 `processing_status`：`RECEIVED` 没有缩略图，`THUMB_READY` 还不能开大图。此时派生图地址为空是正常的，不要从原图文件名拼出地址请求。
+- 先看 `processing_status` 和 `processing_failed`：`RECEIVED` 没有缩略图，`THUMB_READY` 还不能开大图；失败态显示“啊哦，图片处理失败”。此时派生图地址为空是正常的，不要从原图文件名拼出地址请求。换图后旧图片 URL 404 是预期行为。
 - `READY` 相片的 SDR 大图在 `/images/optimized/` 下，后缀为 `-sdr.avif`；缩略图在 `/images/thumb/` 下，为无后缀 AVIF。
 - 旧相片或缺失衍生图会直接 404，不回退原图。
 - 在后台执行“重新生成图片”，会重建相片的 SDR optimized/thumb 和成员头像 thumb；旧命名文件及旧的 HDR AVIF 会被清理。
@@ -191,7 +198,7 @@ QQ number 是成员身份的一部分，创建后不可修改。`adminUpdateMemb
 
 1. 对比最新 ClientPool 和页面状态。快照已是 `READY` 时检查 `/events/pool` 是否重连、nginx 是否关闭 buffering；重连跳过中间状态是正常的。
 2. 仍未就绪时看队列等待和分阶段日志。同一时刻只跑一个转换阶段，新稿缩略图优先。内存余量不确定时会终止低优先级阶段再重跑，不算失败。
-3. 后台查看 `processing_failures`，检查磁盘空间、原图和编码工具。缩略图或 SDR 连续失败 3 次会停止自动重试，仍保留原稿；排除原因后用“重新生成图片”（`adminRefreshThumb`）重建，不必撤稿重投。
+3. 后台查看 `processing_failures`，检查磁盘空间、原图和编码工具。缩略图或 SDR 连续失败 3 次会停止自动重试，仍保留原稿；公共页显示“啊哦，图片处理失败”。排除原因后用“重新生成图片”（`adminRefreshThumb`）重建，不必撤稿重投；投稿期内作者也可以再次换图。抢占或取消旧换图任务不算失败。
 
 ## storage lock 冲突
 

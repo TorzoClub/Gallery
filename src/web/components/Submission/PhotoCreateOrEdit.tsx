@@ -4,12 +4,13 @@ import { v4 as uuid } from 'uuid'
 
 import { SubmissionLifetime, useSubmissionStore } from '.'
 import {
-  acceptSubmission, fetchClientPool, fetchMemberView, updateSubmission,
-  type SubmissionPreview, type SubmissionRequest,
+  acceptSubmission, acceptSubmissionEdit, fetchClientPool, fetchMemberView, updateSubmission,
+  type SubmissionEditRequest, type SubmissionPreview, type SubmissionRequest,
 } from 'api/client-pool'
 import { ApiError } from 'api/dispatch'
 import { uploadImage } from 'api/upload'
-import { beginClientPoolUpdateBlock, beginSubmissionPhotoDelay } from 'pool/store'
+import { PHOTO_PROCESSING_FAILED_TEXT } from '@shared/photo-processing'
+import { beginClientPoolUpdateBlock, beginSubmissionEditDelay, beginSubmissionPhotoDelay } from 'pool/store'
 import { photoViewFromDTO, submittedPhotoView, type PhotoView } from 'pool/view'
 import { samplePreview } from './preview'
 import { useSubmissionIntent } from './useSubmissionIntent'
@@ -38,13 +39,14 @@ type SelectedImage = {
   size: ImageSize
   average_color?: string
 }
-type PendingRequest = { request: SubmissionRequest; crc32: number }
 const SUPPORTED_TYPES = ['webp', 'avif', 'jpeg', 'jpg', 'png', 'gif', 'heic', 'heif']
 
 /** 还没选图时，相纸上的空位按 4:3 */
 const EMPTY_COVER: ImageSize = { width: 4, height: 3 }
-/** 投稿成功、切到“大感谢”后，本人相片延迟上墙。 */
-const SSE_RELEASE_DELAY_MS = 2000
+/** 等待服务端确认的请求；新建与换图分别保留各自的幂等 payload。 */
+type PendingSubmission =
+  | { kind: 'create'; crc32: number; request: SubmissionRequest }
+  | { kind: 'update'; crc32: number; request: SubmissionEditRequest }
 
 function uncertainResult(error: unknown) {
   return error instanceof ApiError && (
@@ -52,7 +54,7 @@ function uncertainResult(error: unknown) {
   )
 }
 
-type Props = { onUpdateDone(data: PhotoView): void }
+type Props = { onUpdateDone(data: PhotoView, reveal: () => void): void }
 export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
   const lifetime = useContext(SubmissionLifetime)
   const { photo: original, gallery_id, qq_num } = useSubmissionStore.getState()
@@ -75,9 +77,12 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
   const [description, setDescription] = useState(photo?.desc || '')
   const [selected, setSelected] = useState<SelectedImage | null>(null)
   const preview = useRef<SubmissionPreview | undefined>(undefined)
-  const [pending, setPending] = useState<PendingRequest | null>(null)
+  const [pending, setPending] = useState<PendingSubmission | null>(null)
   // 上传也在租期内。受理成功由服务端释放，表单离开或结果不明时停止续租。
-  useSubmissionIntent(!photo && (phase === 'sending' || !pending), gallery_id, qq_num)
+  const intent_enabled = photo === null
+    ? (phase === 'sending' || pending === null)
+    : (selected !== null && (phase === 'sending' || pending === null))
+  useSubmissionIntent(intent_enabled, gallery_id, qq_num, photo?.id ?? null)
 
   async function handleSubmit() {
     if (isProcessing) return
@@ -91,18 +96,22 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
     }
     const { signal } = lifetime.current
     let release: (() => void) | undefined
-    let timer: number | undefined
+    let released = false
     const tick = createFeedTicker()
     const feed = selected ? startFeed(window, signal, position => {
       paper.current?.style.setProperty('--fed', `${position}%`)
       setProgress(Math.floor(position))
       tick(position)
     }) : undefined
-    function finish() {
+    function releaseOnce() {
+      if (released) return
+      released = true
       signal.removeEventListener('abort', finish)
-      window.clearTimeout(timer)
       feed?.stop()
       release?.()
+    }
+    function finish() {
+      releaseOnce()
     }
     function reset() {
       paper.current?.style.removeProperty('--fed')
@@ -122,23 +131,52 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
 
       let updated_photo: PhotoView
       if (photo) {
-        // 编辑保留同步图片处理和原来的回查，不走快速受理。
-        release = beginClientPoolUpdateBlock()
-        await updateSubmission({
-          photo_id: photo.id,
-          qq_num: Number(qq_num),
-          desc: description,
-          ...(uploaded && { temp_id: uploaded.temp_id }),
-        })
-        const [member_view, pool] = await Promise.all([fetchMemberView(Number(qq_num)), fetchClientPool()])
-        const edited = submittedPhotoView(pool, member_view)
-        if (!edited) throw new Error('投稿成功，但无法读取投稿数据')
-        updated_photo = edited
+        if (selected !== null || pending !== null) {
+          // 换图走快速受理；只有描述变化时才走同步 updateSubmission。
+          let attempt = pending?.kind === 'update' ? pending : null
+          if (!attempt) {
+            if (!uploaded) throw new Error('请选择一张图像')
+            attempt = {
+              kind: 'update',
+              crc32: uploaded.crc32,
+              request: {
+                photo_id: photo.id,
+                qq_num: Number(qq_num),
+                desc: description,
+                temp_id: uploaded.temp_id,
+                request_id: uuid(),
+                preview: preview.current,
+              },
+            }
+            setPending(attempt)
+          }
+          const delay = beginSubmissionEditDelay(gallery_id, photo.id)
+          release = delay.release
+          const { request } = attempt
+          const accepted = await acceptSubmissionEdit(request).catch(error => {
+            if (!uncertainResult(error) || signal.aborted) throw error
+            return acceptSubmissionEdit(request)
+          })
+          updated_photo = photoViewFromDTO(accepted)
+        } else {
+          // 只改介绍：保留原来的同步更新和回查。
+          release = beginClientPoolUpdateBlock()
+          await updateSubmission({
+            photo_id: photo.id,
+            qq_num: Number(qq_num),
+            desc: description,
+          })
+          const [member_view, pool] = await Promise.all([fetchMemberView(Number(qq_num)), fetchClientPool()])
+          const edited = submittedPhotoView(pool, member_view)
+          if (!edited) throw new Error('投稿成功，但无法读取投稿数据')
+          updated_photo = edited
+        }
       } else {
-        let attempt = pending
+        let attempt = pending?.kind === 'create' ? pending : null
         if (!attempt) {
           if (!uploaded) throw new Error('请选择一张图像')
           attempt = {
+            kind: 'create',
             crc32: uploaded.crc32,
             request: {
               gallery_id,
@@ -172,8 +210,7 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
         if (signal.aborted) return
       }
       useSubmissionStore.setState({ photo: updated_photo })
-      onUpdateDone(updated_photo)
-      timer = window.setTimeout(finish, SSE_RELEASE_DELAY_MS)
+      onUpdateDone(updated_photo, releaseOnce)
     } catch (err) {
       finish()
       reset()
@@ -188,7 +225,7 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
 
   function onPreviewLoad(image: HTMLImageElement) {
     if (!selected) return
-    const sample = photo ? undefined : samplePreview(image)
+    const sample = samplePreview(image)
     preview.current = sample?.preview
     const size = { width: image.naturalWidth, height: image.naturalHeight }
     setSelected({ ...selected, size, average_color: sample?.average_color })
@@ -209,7 +246,9 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
       paperRef={paper}
       busy={isProcessing}
       progress={progress}
-      action={pending && !isProcessing ? '确认投稿' : photo && !selected ? '保存' : '提交'}
+      action={pending && !isProcessing
+        ? (pending.kind === 'update' ? '确认修改' : '确认投稿')
+        : photo && !selected ? '保存' : '提交'}
       onUpload={handleSubmit}
     >
       <ImageUploading
@@ -257,12 +296,14 @@ export default function PhotoCreateOrEdit({ onUpdateDone }: Props) {
                   />
                 ) : <span className={s.CoverTips}>文件已选择，提交后显示缩略图</span>
               ) : photo ? (
-                photo.thumb_url ? <ExistingCover url={photo.thumb_url} imageProps={image_props} /> : (
-                  <>
-                    {photo.preview_url && <img {...image_props} src={photo.preview_url} alt="" className={`${image_props.className} ${s.MiniPreview}`} />}
-                    <span className={s.Preparing}>正在准备中</span>
-                  </>
-                )
+                <>
+                  {photo.thumb_url
+                    ? <ExistingCover url={photo.thumb_url} imageProps={image_props} />
+                    : photo.preview_url && <img {...image_props} src={photo.preview_url} alt="" className={`${image_props.className} ${s.MiniPreview}`} />}
+                  {photo.processing_failed
+                    ? <span className={s.Preparing} role="status">{PHOTO_PROCESSING_FAILED_TEXT}</span>
+                    : !photo.thumb_url && <span className={s.Preparing}>正在准备中</span>}
+                </>
               ) : (
                 <span className={s.CoverTips}>
                   {isDragging ? '对，就是这样，该放手了' : '点击此处选择作品，或者拖拽文件到此处'}

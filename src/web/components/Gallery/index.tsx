@@ -432,6 +432,7 @@ function WallPhoto({ latest, layout, entering, leaving, snapshotId, reduce, busy
       width: photo.width, height: photo.height, src: photo.src_url, thumb: photo.thumb,
       processing_status: photo.processing_status, average_color: photo.average_color,
       preview_url: photo.preview_url, has_hdr_optimized: photo.has_hdr_optimized,
+      processing_failed: photo.processing_failed,
     },
     avatar: member ? {
       width: 0, height: 0, thumb: member.avatar_thumb_url, src: member.avatar_thumb_url,

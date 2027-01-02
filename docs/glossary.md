@@ -9,9 +9,11 @@
 | 稿件 / 相片 | Photo | 成员投稿的一张图片及其描述。 |
 | 成员 | Member | 参与活动的人，可以是投稿者，也可以是投票者。 |
 | 投稿 | Submission | 成员向某个相册提交相片的行为或结果。 |
-| 投稿意向 | Submission intent | 表单活跃期间让低优先级转换暂时让路的短期租约，不占投稿名额。 |
-| 受理 | Acceptance | 原图和正式 Photo 都已落盘，计入投稿；仅上传临时文件不算受理。 |
+| 投稿意向 | Submission intent | 表单活跃期间让低优先级转换暂时让路的短期租约，不占投稿名额；换图可带 `photo_id`。 |
+| 受理 | Acceptance | 原图和正式 Photo 都已落盘，计入投稿；仅上传临时文件不算受理。换图受理保留原 Photo id 和投票记录，旧图立即失效。 |
 | 显影 | Photo development | 相片在原位从已受理（`RECEIVED`）、缩略图就绪（`THUMB_READY`）到可看大图（`READY`）。 |
+| 换图受理 | Edit acceptance | 对已有投稿调用 `acceptSubmissionEdit`：新原图和 Photo 落盘后返回 `RECEIVED`，旧图 source/派生/预览清理；只改介绍走同步 `updateSubmission`。 |
+| 处理失败 | Processing failure | 非 `READY` 且缩略图或 SDR 连续失败 3 次；公共只暴露 `processing_failed` 并显示“啊哦，图片处理失败”，后台保留 `processing_failures` 和重建。 |
 | 微型预览 | Preview | 缩略图生成前用来占位的小图，长边最多 16px；没有时用平均色或暖灰。 |
 | 投票 | Vote | 成员对相片表达喜欢并计入票数的操作。 |
 | 相片卡片 | PhotoCard | 瀑布流里的一张拍立得（原 PhotoBox），公开页与后台共用；按相片 id 斜贴、错落。 |
@@ -53,7 +55,8 @@
 | storage schema | Storage schema | storage 数据格式版本；当前为 v2，v1 需要通过 `pnpm update-storage` 升级。 |
 | version_time | Version time | ClientPool 生成时间戳，保留为快照元数据；SSE 不用它判断新旧。 |
 | SSE | Server-Sent Events | 服务器推送长连接；公开页推送 photos/members 分类，Admin 推送完整 AdminPool。 |
-| 延迟上墙 | Delayed appearance | 本人看到“大感谢”后 2000ms 再贴出本次投稿，不阻塞其他相片和成员的 SSE 更新。 |
+| 延迟上墙 | Delayed appearance | 本人投稿/换图的结果等到彩炮开始（`ThanksImage` 的 `animationstart`）才应用；换图时本人继续看到旧图，服务端和其他观众在受理时已撤旧图；其他相片和成员的 SSE 不受影响。 |
+| 替换标记 | pending-replacements | 换图受理时记录旧 source/旧预览的清理标记；提交后删除旧文件，崩溃重启时按当前 Pool 补完，不单独清空。 |
 | updated_at | Updated at | item 最后更新时间；客户端收到 SSE 后按 id + updated_at 合并，保留较新版本。 |
 | Pool JSON raw | Pool JSON raw | Pool 更新后生成一次的序列化快照缓存，所有 SSE 连接复用。 |
 | image_processing_effort | Image processing effort | 所有图片处理的 CPU effort 配置，默认 8。 |

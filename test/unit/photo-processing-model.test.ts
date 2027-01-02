@@ -17,6 +17,7 @@ import { toClientPhoto } from '../../src/server/instance/to-client-pool'
 import { fromPhotoJson, PhotoJsonSchema, toPhotoJson } from '../../src/server/storage/codec'
 import type { ClientPhotosEvent, ClientPool } from '../../src/shared/client-pool'
 import { mergeGalleryPhotos } from '../../src/web/pool/merge'
+import { PHOTO_PROCESSING_FAILED_TEXT } from '../../src/shared/photo-processing'
 
 const now = new Date('2026-06-01T00:00:00.000Z')
 const config = {
@@ -63,6 +64,7 @@ describe('photo processing model', () => {
     expect(legacy.processing_status).toBe('READY')
     expect(toClientPhoto(legacy)).toMatchObject({
       processing_status: 'READY', average_color: null, preview_url: null, has_hdr_optimized: false,
+      processing_failed: false,
     })
   })
 
@@ -132,5 +134,32 @@ describe('photo processing model', () => {
       ...receipt, desc: 'edited', format: 'png', has_hdr_optimized: true,
       processing_status: 'READY', processing_failures: 0, average_color: null, preview_url: null,
     })
+  })
+
+  it('exposes terminal failures publicly without leaking counts and keeps edit receipts internal', () => {
+    const { pool, gallery, photo } = receive()
+    const failed = poolUpdatePhoto(pool, now, gallery.id, photo.id, { processing_failures: 3 })
+    const withEdit = poolUpdatePhoto(failed.pool, now, gallery.id, photo.id, {
+      edit_key: 'edit-request-id', edit_fingerprint: 'edit-fingerprint',
+    })
+    expect(withEdit.photo).toMatchObject({
+      edit_key: 'edit-request-id', edit_fingerprint: 'edit-fingerprint',
+    })
+    expect(fromPhotoJson(PhotoJsonSchema.parse(JSON.parse(JSON.stringify(toPhotoJson(withEdit.photo))))))
+      .toEqual(withEdit.photo)
+    const failedOptions = { ...config, pool: withEdit.pool, gallery: withEdit.gallery, photo: withEdit.photo }
+    const publicPhoto = publicPhotoDto(failedOptions)
+    expect(publicPhoto.processing_failed).toBe(true)
+    expect(publicPhoto.processing_status).toBe('RECEIVED')
+    expect(JSON.stringify(publicPhoto)).not.toContain('processing_failures')
+    expect(JSON.stringify(publicPhoto)).not.toMatch(/edit_key|edit_fingerprint/)
+    expect(JSON.stringify(photoDto(failedOptions))).not.toMatch(/processing_failures|edit_key|edit_fingerprint/)
+    expect(JSON.parse(JSON.stringify(toClientPhoto(withEdit.photo))).processing_failed).toBe(true)
+    const admin = JSON.parse(buildPoolJsonCache({ ...config, pool: withEdit.pool }).admin_pool_json)
+    expect(admin.galleries[0].photos[0]).toMatchObject({
+      processing_failed: true, processing_failures: 3,
+    })
+    expect(JSON.stringify(admin)).not.toMatch(/edit_key|edit_fingerprint/)
+    expect(PHOTO_PROCESSING_FAILED_TEXT).toBe('啊哦，图片处理失败')
   })
 })

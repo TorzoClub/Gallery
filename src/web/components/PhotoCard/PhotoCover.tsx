@@ -1,5 +1,6 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import { useQueueload } from 'utils/queue-load'
+import { PHOTO_PROCESSING_FAILED_TEXT } from '@shared/photo-processing'
 import type { Props } from './index'
 import type { photoCardCover } from './scatter'
 import LoadFailure from './LoadFailure'
@@ -9,6 +10,7 @@ type CoverProps = Pick<Props, 'photo' | 'developAfterMs' | 'snapshotId' | 'onCli
   processing: boolean
   alt: string
   rotate: number
+  showFailureLabel?: boolean
 }
 
 /** 只在有真实缩略图时挂载。队列拿到 blob 不等于浏览器已经解码成功。 */
@@ -58,11 +60,13 @@ function Thumbnail({ src, alt, className, style, onDecoded, onClear }: {
 
 export default function PhotoCover({
   photo, size, processing, alt, rotate, developAfterMs, snapshotId, onClickCover, onClickProcessing, coverOverlay,
+  showFailureLabel = true,
 }: CoverProps) {
   const { cover_width, cover_height, sideways } = size
   const preparing = photo.processing_status === 'RECEIVED'
+  const failed = photo.processing_failed === true
   const src = preparing ? '' : photo.thumb
-  const clickable = !preparing && onClickCover !== undefined
+  const clickable = !failed && !preparing && onClickCover !== undefined
   const [decoded, setDecoded] = useState<{ src: string; blob: string } | null>(null)
   const thumb = decoded?.src === src ? decoded.blob : null
   // 只在第一次上墙记下显影资格；贴胶带结束、投票和 SSE 推进不会重置时钟。
@@ -164,7 +168,10 @@ export default function PhotoCover({
           onClear={() => setArrival(null)}
         />
       )}
-      {preparing && <span className="cover-preparing">正在准备中</span>}
+      {failed && showFailureLabel && (
+        <span className="cover-preparing" role="status">{PHOTO_PROCESSING_FAILED_TEXT}</span>
+      )}
+      {!failed && preparing && <span className="cover-preparing">正在准备中</span>}
       {coverOverlay}
     </div>
   )

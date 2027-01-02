@@ -1,5 +1,7 @@
 import type { ClientGalleryPhotos, ClientMembersEvent, ClientPhotoBase, ClientPhotosEvent } from '../../shared/client-pool'
 
+type ClientGalleryPhoto = ClientGalleryPhotos['photos'][number]
+
 export type PublicPoolSseUpdate =
   | { type: 'photos'; update: ClientPhotosEvent }
   | { type: 'members'; update: ClientMembersEvent }
@@ -69,23 +71,45 @@ export function createPublicPoolSseGate(): PublicPoolSseGate {
  */
 export function createSubmissionPhotoGate(publish: (event: ClientPhotosEvent) => void) {
   const holds = new Set<(gallery_id: number, photo: ClientPhotoBase) => boolean>()
+  const edit_holds = new Set<{
+    gallery_id: number
+    photo_id: number
+    old_photo: ClientGalleryPhoto | null
+    index: number
+  }>()
   let latest: ClientPhotosEvent | null = null
 
   function receive(event: ClientPhotosEvent) {
-    if (holds.size === 0) {
+    if (holds.size === 0 && edit_holds.size === 0) {
       latest = null
       publish(event)
       return
     }
     latest = event
     const galleries = event.galleries.map(gallery => {
-      const photos = gallery.photos.filter(photo => {
+      let photos = gallery.photos.filter(photo => {
         for (const hold of holds) {
           if (hold(gallery.id, photo)) return false
         }
         return true
       })
-      return photos.length === gallery.photos.length ? gallery : { ...gallery, photos } as ClientGalleryPhotos
+      for (const hold of edit_holds) {
+        if (hold.gallery_id !== gallery.id) continue
+        const index = photos.findIndex(photo => photo.id === hold.photo_id)
+        if (hold.old_photo !== null) {
+          if (index >= 0) {
+            photos = photos.map((photo, position) => position === index ? hold.old_photo! : photo)
+          } else {
+            const at = Math.max(0, Math.min(hold.index, photos.length))
+            photos = [...photos.slice(0, at), hold.old_photo, ...photos.slice(at)]
+          }
+        } else if (index >= 0) {
+          photos = photos.filter(photo => photo.id !== hold.photo_id)
+        }
+      }
+      return photos.length === gallery.photos.length && photos.every((photo, index) => photo === gallery.photos[index])
+        ? gallery
+        : { ...gallery, photos } as ClientGalleryPhotos
     })
     publish({ galleries })
   }
@@ -112,5 +136,17 @@ export function createSubmissionPhotoGate(publish: (event: ClientPhotosEvent) =>
     }
   }
 
-  return { receive, begin }
+  // 编辑的是已上墙的相片，不能简单从快照里过滤掉，否则 mergeGalleryPhotos 会把它删掉。
+  // 持续用旧相片对象替换新快照里的同一 id，其他相片和成员照常合并；释放时再应用最新快照。
+  function beginEdit(gallery_id: number, photo_id: number, old_photo: ClientGalleryPhoto | null, index: number) {
+    const hold = { gallery_id, photo_id, old_photo, index }
+    edit_holds.add(hold)
+    return {
+      release() {
+        if (edit_holds.delete(hold) && latest !== null) receive(latest)
+      },
+    }
+  }
+
+  return { receive, begin, beginEdit }
 }

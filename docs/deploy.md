@@ -235,7 +235,7 @@ extra_hosts:
   - "host.docker.internal:host-gateway"
 ```
 
-SSE 必须关闭 buffering。上传 XHR 没有客户端超时，普通 dispatch 为 360 秒。新投稿受理不等编码，但文件上传仍需传输和校验，旧 `submitPhoto`、换图和重建也仍要等待转换，代理超时建议至少 360 秒。外层代理的限制另算。Cloudflare 的证书在 Cloudflare 侧配置，不要在 origin 重复修改证书。
+SSE 必须关闭 buffering。上传 XHR 没有客户端超时，普通 dispatch 为 360 秒。新投稿和换图（`acceptSubmission` / `acceptSubmissionEdit`）受理不等编码，但文件上传仍需传输和校验；旧 `submitPhoto`、带图同步 `updateSubmission` 和后台重建仍要等待转换，代理超时建议至少 360 秒。外层代理的限制另算。Cloudflare 的证书在 Cloudflare 侧配置，不要在 origin 重复修改证书。
 
 ## 8. 升级
 
@@ -253,7 +253,7 @@ docker compose -f compose.server.yaml up -d
 
 ## 9. 回滚
 
-先停服并另存当前 storage。即使同为 schema v2，旧版严格校验也会拒绝新增的相片处理字段。回滚到不兼容的版本前，先恢复与旧版匹配的完整备份；备份之后的投稿、投票和编辑不会随备份恢复。确认数据兼容后再切回旧 tag：
+先停服并另存当前 storage。即使同为 schema v2，旧版严格校验也会拒绝新增的相片处理字段（包括快速换图的 `edit_key` / `edit_fingerprint` 与失败投影依赖的字段）。回滚到不兼容的版本前，先恢复与旧版匹配的完整备份；备份之后的投稿、投票、编辑和换图不会随备份恢复。确认数据兼容后再切回旧 tag：
 
 ```bash
 IMAGE_TAG=旧版本 \
@@ -271,4 +271,6 @@ docker compose -f compose.server.yaml up -d
 - 后台可以登录并读取完整 AdminPool
 - SSE 不被 nginx buffering
 - 新稿受理后关页不影响处理；重启后能继续未完成的阶段，重新连接 SSE 可看到当前状态
+- 换图受理后旧图片 URL 返回 404，新图按 `RECEIVED` → `THUMB_READY` → `READY` 显影；投稿期外拒绝换图
+- 连续失败 3 次的相片在公共页显示“啊哦，图片处理失败”，后台可重建清除
 - 重启服务器后容器自动恢复（`restart: unless-stopped`）

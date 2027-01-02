@@ -33,6 +33,7 @@ export default function SubmittedPhotoCard({ photo: original, width = 320 }: { p
         processing_status: photo.processing_status,
         average_color: photo.average_color,
         preview_url: photo.preview_url,
+        processing_failed: photo.processing_failed,
       }}
       avatar={photo.member ? {
         width: 0,

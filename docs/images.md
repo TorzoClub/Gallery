@@ -15,6 +15,7 @@
   ▼
 temp/<uuidv7>.<format>
   │  /explore 新投稿：acceptSubmission
+  │  /explore 换图：acceptSubmissionEdit（删除旧 source/派生/预览）
   ▼
 source/原图 + Photo 落盘 → RECEIVED，返回投稿结果
   │  从原图生成 thumb/….avif
@@ -29,17 +30,20 @@ READY
 
 ### 受理和预览
 
-`/upload-image` 只接收文件、写 temp、读元数据。`acceptSubmission` 校验后先保存原图，再写正式 Photo；两者都落盘才算成功，才推送和排队。上传和受理都不等转换队列。旧 `submitPhoto`、编辑换图和后台重建仍同步等结果。
+`/upload-image` 只接收文件、写 temp、读元数据。`acceptSubmission` / `acceptSubmissionEdit` 校验后先保存原图，再写正式 Photo；两者都落盘才算成功，才推送和排队。上传和受理都不等转换队列。旧 `submitPhoto`、只改介绍的 `updateSubmission`、带图的旧 `updateSubmission` 和后台重建仍同步等结果。
+
+换图受理成功时，Photo 的 `src`、宽高、描述（如有）、平均色/微型预览切换到新值，`processing_status` 重置为 `RECEIVED`、`processing_failures` 清零、`has_hdr_optimized` 置 false；旧 source、SDR/HDR、缩略图和旧微型预览立即清理，旧 URL 返回 404。新图与旧图字节相同时短路为无变化。旧图清理不保留回滚副本；清理中断由 `pending-replacements/` 在启动时补完，未提交的新图由 `pending-receipts/` 清理。
 
 浏览器能预览时，选图后把画面等比缩到长边 16px，随受理请求带上 RGB 样本。服务端校验后计算平均色，微型预览单独存成 `thumb/preview-….png`，按内容版本强缓存。HEIC 等不能预览时直接省略；等真缩略图生成后再校正颜色和预览。历史相片从已有 thumb 低优先级补齐，不全量重编码。
 
 ### 分阶段调度与恢复
 
-同一实例同时只跑一个转换阶段，同级先进先出。新投稿优先生成缩略图（P0），再生成 SDR（P1）、HDR（P2）；后台维护和历史补色排在最后（P3）。头像、换图和重建共用这份预算，不降低默认画质。
+同一实例同时只跑一个转换阶段，同级先进先出。新投稿和换图优先生成缩略图（P0），再生成 SDR（P1）、HDR（P2）；后台维护和历史补色排在最后（P3）。头像、换图和重建共用这份预算，不降低默认画质。
 
-- 新投稿的耗时转换在子进程组里做，只写临时产物。主进程是唯一写者，发布前核对相片 ID、原图版本和任务代次；撤稿、换图或重建后，旧结果不能覆盖新数据。
+- 新投稿和换图的耗时转换在子进程组里做，只写临时产物。主进程是唯一写者，发布前核对相片 ID、原图版本和任务代次；撤稿、换图或重建后，旧结果不能覆盖新数据。
+- 同一张相片在 PROCESSING 时再次换图，会按相片 key 主动取消旧的转换任务（包括正在跑的旧 P0，不等待自然结束），再从新原图排队 P0；取消和抢占都不算失败。其他相片的 P0 仍按同级 FIFO 排队。换图受理不会阻塞在旧任务上。
 - Linux 收到限时投稿意向时，可暂停低优先级进程组，未实际投稿就恢复。单条命令的 180 秒超时不计暂停时段。**暂停不释放内存**：目前无法确认限额内有足够余量，缩略图到来时先终止被抢占的进程组，确认退出再跑缩略图。之后只重做被中断的阶段，抢占不计失败。
-- 重启按 Photo 状态核验产物，给 `RECEIVED` / `THUMB_READY` 补缺失阶段。缩略图或 SDR 连续失败 3 次就停止自动重试，保留原稿和最后可用状态；后台看 `processing_failures`，用“重新生成图片”重建。
+- 重启按 Photo 状态核验产物，给 `RECEIVED` / `THUMB_READY` 补缺失阶段。缩略图或 SDR 连续失败 3 次就停止自动重试，保留原稿和最后可用状态；公共页显示“啊哦，图片处理失败”，后台看 `processing_failures`，用“重新生成图片”重建，投稿期内也可再次换图。
 
 本地限额验证（Docker `--cpus=1 --memory=1g --memory-swap=1g`，默认画质）：
 

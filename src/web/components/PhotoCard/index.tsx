@@ -136,6 +136,8 @@ export type Props = {
   vote?: PhotoCardVote
 
   coverOverlay?: ReactNode
+  /** Admin 用带次数的红字失败提示时关闭公共失败标签，避免叠印。 */
+  showFailureLabel?: boolean
   onClickCover?(clickInfo: CoverClickEvent): void
   onClickProcessing?(): void
   renderAvatar?(avatar: ReactNode): ReactNode
@@ -196,6 +198,7 @@ const PhotoCard = (props: Props) => {
         size={size}
         photo={photo}
         processing={processing}
+        showFailureLabel={props.showFailureLabel}
         alt={[props.name, desc.trim()].filter(Boolean).join('：')}
         rotate={tilt?.rotate ?? 0}
         developAfterMs={props.developAfterMs}

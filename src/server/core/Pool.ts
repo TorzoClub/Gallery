@@ -599,6 +599,8 @@ export function poolUpdatePhoto(
     ...(input.preview_url === undefined ? {} : { preview_url: input.preview_url }),
     ...(input.submission_key === undefined ? {} : { submission_key: input.submission_key }),
     ...(input.submission_fingerprint === undefined ? {} : { submission_fingerprint: input.submission_fingerprint }),
+    ...(input.edit_key === undefined ? {} : { edit_key: input.edit_key }),
+    ...(input.edit_fingerprint === undefined ? {} : { edit_fingerprint: input.edit_fingerprint }),
     ...(input.processing_failures === undefined ? {} : { processing_failures: input.processing_failures }),
   }
   const next_gallery = galleryUpdatePhoto(now, gallery, photo_id, patch)

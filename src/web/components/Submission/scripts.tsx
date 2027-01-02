@@ -132,18 +132,25 @@ export function init(init_args : InitArgs) {
       })
     } else {
       return componentScript([], ({ changeScript }) => {
-        return <PhotoCreateOrEdit onUpdateDone={() => {
-          changeScript(script_大感谢())
+        return <PhotoCreateOrEdit onUpdateDone={(_photo, reveal) => {
+          changeScript(script_大感谢(reveal))
         }} />
       })
     }
   }
 
-  // 新相片由 SSE 推到瀑布流，贴上来的动画也由它触发（见 Gallery 的 usePhotoPresence），这里只显示感谢图
-  const script_大感谢 = () => {
+  // 新相片由 SSE 推到瀑布流，贴上来的动画也由它触发（见 Gallery 的 usePhotoPresence），这里只显示感谢图。
+  // reveal 在彩炮真正喷出的 animationstart 释放延迟上墙；不另设固定定时器。
+  const script_大感谢 = (reveal?: () => void) => {
     return {
       ...componentScript([], () => {
         const [celebration_id, setCelebrationId] = useState(0)
+        const revealed = useRef(false)
+        const onCelebrationStart = () => {
+          if (revealed.current) return
+          revealed.current = true
+          reveal?.()
+        }
         return (
           <>
             <img
@@ -156,7 +163,9 @@ export function init(init_args : InitArgs) {
               onAnimationStart={() => {
                 playThanksPopperSound()
                 setCelebrationId(id => id + 1)
+                onCelebrationStart()
               }}
+              onError={onCelebrationStart}
             />
             {celebration_id > 0 && <ThanksCelebration key={celebration_id} />}
           </>
@@ -182,8 +191,8 @@ export function init(init_args : InitArgs) {
       </div>
       {
         (show_form || immediately) && (
-          <PhotoCreateOrEdit onUpdateDone={() => {
-            changeScript(script_大感谢())
+          <PhotoCreateOrEdit onUpdateDone={(_photo, reveal) => {
+            changeScript(script_大感谢(reveal))
           }} />
         )
       }

@@ -30,7 +30,7 @@ export function syncPaper<T extends PhotoProcessing>(
 }
 
 export function turnPaper<T extends PhotoProcessing>(motion: PaperMotion<T>, photo: T, reduce: boolean): PaperMotion<T> {
-  if (motion.phase !== 'idle' || photo.processing_status !== 'THUMB_READY') return motion
+  if (motion.phase !== 'idle' || photo.processing_status !== 'THUMB_READY' || photo.processing_failed) return motion
   return { phase: reduce ? 'back' : 'peel', green: true, frozen: photo }
 }
 

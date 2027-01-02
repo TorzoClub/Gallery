@@ -265,6 +265,7 @@ export async function createInstance(options: CreateInstanceOptions): Promise<In
       app_startup_time,
       now,
       receivePhoto: images.receivePhoto,
+      receiveReplacement: images.receiveReplacement,
       submissionIntent(key, token, release) {
         if (release && intents.get(key) !== token) {
           return
@@ -353,7 +354,8 @@ export async function createInstance(options: CreateInstanceOptions): Promise<In
         }
       } catch (error) {
         // 受理与阶段发布各只更新一个相册。写入结果不明时保留原图和标记，重启再恢复。
-        const gallery = name === 'acceptSubmission' || name === 'publishPhotoStage'
+        const gallery = name === 'acceptSubmission' || name === 'acceptSubmissionEdit' ||
+            name === 'publishPhotoStage'
           ? next_pool.galleries.find(item => item !== prev_pool.galleries.get(item.id))
           : undefined
         if (!gallery || !await matchesStoredGallery(storage.paths, gallery).catch(() => false)) {
@@ -474,22 +476,32 @@ export async function createInstance(options: CreateInstanceOptions): Promise<In
       const before = getPoolJsonCache(dispatch_options.now)
       const run = () => executeMutation(name, definition, parsed.data, dispatch_options.now)
       // 仅串行化快速接收，不让两个重试同时消费一个 temp_id；转换不占用这里。
-      const result = name === 'acceptSubmission' ? await receiptQueue(run) : await run()
+      const accepting = name === 'acceptSubmission' || name === 'acceptSubmissionEdit'
+      const result = accepting ? await receiptQueue(run) : await run()
       const after = getPoolJsonCache(clock())
       publishPoolCacheChanges(before, after)
-      if (name === 'acceptSubmission') {
+      if (accepting) {
         const dto = result as PublicPhotoDTO
         const gallery = asGalleryID(dto.gallery_id)
         const photo = pool.galleries.get(gallery)?.photos.get(asPhotoID(dto.id))
         const key = `${gallery}:${dto.member_id}`
-        if (photo && photo.src === dto.src && photo.processing_status !== 'READY') {
-          processing.start(gallery, photo, true)
+        if (photo && photo.src === dto.src) {
+          if (name === 'acceptSubmission') {
+            if (photo.processing_status !== 'READY') processing.start(gallery, photo, true)
+          } else {
+            processing.restart(gallery, photo)
+          }
         }
         intents.delete(key)
         images.sequence.intent(key, true)
         await images.finishReceipt(dto.src).catch(error => {
           logger.warn('receipt cleanup failed', { error: String(error) })
         })
+        if (name === 'acceptSubmissionEdit') {
+          await images.finishReplacement(pool, dto.src).catch(error => {
+            logger.warn('replacement cleanup failed', { error: String(error) })
+          })
+        }
       }
       return result
     } finally {

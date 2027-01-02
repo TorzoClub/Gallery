@@ -102,7 +102,7 @@ Node HTTP Server
 2. `commit`：同步完成纯 JS pool 变更，不允许在 commit 中 `await`。
 3. persistence：pool/config 的写入统一进入串行队列，按 commit 顺序落盘。
 
-`/explore` 新投稿用 `acceptSubmission`，原图和 Photo 落盘就返回，派生图分阶段生成，状态通过 SSE 推送。旧 `submitPhoto` 同步等待图片处理。转换子进程只写临时产物，主进程负责正式文件和 JSON。
+`/explore` 新投稿用 `acceptSubmission`，换图用 `acceptSubmissionEdit`，原图和 Photo 落盘就返回，派生图分阶段生成，状态通过 SSE 推送；换图受理成功时旧图和派生文件立即清理。只改介绍仍用同步 `updateSubmission`；旧 `submitPhoto` 同步等待图片处理。转换子进程只写临时产物，主进程负责正式文件和 JSON。
 
 内部 mutation 不属于 HTTP action 表，不会通过 `/mutate` 或 `/admin/mutate` 暴露。任何 pool 变化，包括 `next_id`，都必须立即进入持久化队列；不允许把状态变更留到下一次 mutation。
 

@@ -65,9 +65,10 @@
 | action | payload | 返回 |
 |---|---|---|
 | `acceptSubmission` | `{ gallery_id, qq_num, desc, temp_id, request_id: UUIDv4, preview?: { width: number, height: number, rgb: string } }` | `PublicPhotoDTO`，原图和正式相片落盘后返回 |
-| `submissionIntent` | `{ gallery_id, qq_num, intent_id: UUIDv4, release: boolean }` | `{ ok: boolean }` |
+| `acceptSubmissionEdit` | `{ photo_id, qq_num, desc?, temp_id, request_id: UUIDv4, preview?: { width: number, height: number, rgb: string } }` | `PublicPhotoDTO`，新原图和正式相片落盘后返回，旧图立即失效 |
+| `submissionIntent` | `{ gallery_id, qq_num, intent_id: UUIDv4, release: boolean, photo_id?: number }` | `{ ok: boolean }` |
 | `submitPhoto` | `{ gallery_id, qq_num, desc, temp_id }` | `PublicPhotoDTO`，保留同步生成派生图的旧流程 |
-| `updateSubmission` | `{ photo_id, qq_num, desc?, temp_id? }` | `PublicPhotoDTO` |
+| `updateSubmission` | `{ photo_id, qq_num, desc?, temp_id? }` | `PublicPhotoDTO`，保留同步流程；只改介绍时即时返回 |
 | `cancelSubmission` | `{ photo_id, qq_num }` | `PublicPhotoDTO` |
 | `vote` | `{ gallery_id, qq_num, photo_ids }` | Vote 结果 |
 
@@ -79,13 +80,24 @@
 2. 上传拿到 `temp_id` 后调用 `acceptSubmission`。截止时间看受理请求到达服务端的时刻；确认 QQ、登记意向、开始上传都不占名额。`preview` 可省略；宽高为 1–16 的整数，`rgb` 是原始 RGB 的标准 Base64，解码后恰好 `width × height × 3` 字节，最多 768 字节。
 3. 受理成功不等图片转换，返回的 `PublicPhotoDTO.member` 为 `null`。受理和意向登记请求使用 10 秒客户端超时；受理结果不明时自动用同一 `request_id` 原样重试一次，仍不确定时可点「确认投稿」，不用重新上传。同键不同内容返回 `409 CONFLICT`，已撤回的稿件不会重建。
 
+### 换图受理
+
+1. `/explore` 编辑已有投稿并选择新图时，用带 `photo_id` 的 `submissionIntent` 提示服务端优先处理这次换图；已有投稿不阻止换图意向，仍校验作者、相册和投稿期。只改介绍不发换图意向、不进入受理。
+2. 上传拿到 `temp_id` 后调用 `acceptSubmissionEdit`。截止时间看换图请求到达服务端的时刻；受理成功时新原图和 Photo 记录落盘，`processing_status` 重置为 `RECEIVED`，id、index、member、原投稿的 `submission_key/fingerprint` 和投票记录保留，失败计数清零。旧 source、派生图、微型预览随后立即删除，旧图片 URL 返回 404；不回滚旧图。
+3. `desc` 省略时保留当前描述。新图和旧图字节完全相同时短路为无变化：不改 `src`、不重置处理状态、不重新排队，消费临时文件并记录本次幂等键。
+4. 换图受理和换图意向同样使用 10 秒客户端超时；结果不明时用同一 `request_id` 原样重试一次，仍不确定时可点「确认修改」，不重新上传。相同 `request_id` + 相同 payload 的重放返回当前相片，即使已过投稿截止也可确认；同键不同内容或已被其他请求使用返回 `409 CONFLICT`。后续换图覆盖后，旧请求重试不会回滚当前数据（其临时文件已被消费，会按临时文件失效失败）。
+5. 换图受理不等图片转换。缩略图沿用 P0、SDR P1、HDR P2 队列；同一相片正在处理时再次换图，会取消该相片旧的转换任务（包括正在跑的旧 P0），不计失败；其他相片的 P0 仍同级 FIFO。
+6. 换图期间旧图清理由 `pending-receipts/` 与 `pending-replacements/` 共同保证崩溃恢复；不要手动清空这两个目录。
+
 ### 相片处理状态
 
-`PhotoDTO` 和 `ClientPhotoBase` 都有 `processing_status`、`average_color`（`string | null`，如 `#a9b8c4`）和 `preview_url`（`string | null`，指向 `/images/thumb/preview-….png`）。Pool 和 SSE 不传原始 RGB。
+`PhotoDTO` 和 `ClientPhotoBase` 都有 `processing_status`、`average_color`（`string | null`，如 `#a9b8c4`）、`preview_url`（`string | null`，指向 `/images/thumb/preview-….png`）和 `processing_failed`（boolean）。Pool 和 SSE 不传原始 RGB。
 
 - `RECEIVED`：已计入投稿，可下载原图；缩略图还没生成。
 - `THUMB_READY`：缩略图可用，仍不能打开大图。
 - `READY`：SDR 大图可用，HDR 已生成、不适用或已回退到 SDR。
+
+`processing_failed` 只在相片非 `READY` 且 `processing_failures >= 3` 时为 `true`（缩略图或 SDR 连续失败已停止自动重试）；公共页据此显示“啊哦，图片处理失败”，不返回失败次数和错误细节。后台仍返回 `processing_failures` 并可用 `adminRefreshThumb` 重建；再次换图受理、阶段成功或后台重建成功都会清零失败并恢复 `processing_failed: false`。HDR 失败回退 SDR 不算失败。抢占、取消旧换图任务也不算失败。
 
 `PhotoDTO` 的 `thumb`、`thumb_url`、`src_optimized` 保持 `string`，未就绪时为 `''`，不能拿空串发请求。投稿期内可编辑、撤回；投票期从 `RECEIVED` 起就能投票，状态变化不重置选择或已投记录。
 

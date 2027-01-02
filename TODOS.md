@@ -12,7 +12,7 @@
 - 测试覆盖服务端与前端纯逻辑，不包含浏览器 UI 交互测试。
 - 旧 `server/`、`web/`、脚本和 CI 已从当前分支移除，归档在 [`legacy-v3`](https://github.com/TorzoClub/Gallery/tree/legacy-v3) 分支。
 - storage 仍为单实例 JSON + 图片池；没有 MySQL 运行时依赖。
-- `/explore` 新投稿受理后上墙，按 `RECEIVED` → `THUMB_READY` → `READY` 原位显影；图片转换分阶段在子进程中执行，主进程独占正式写入。旧 `submitPhoto` 仍同步，见 [图片处理](docs/images.md)。
+- `/explore` 新投稿和换图受理后上墙，按 `RECEIVED` → `THUMB_READY` → `READY` 原位显影；换图受理即清理旧图并取消同相片旧任务；图片转换分阶段在子进程中执行，主进程独占正式写入。只改介绍仍同步 `updateSubmission`，旧 `submitPhoto` 仍同步，见 [图片处理](docs/images.md)。
 
 ## 已完成
 
@@ -40,6 +40,7 @@
 - [x] 图片管线 Phase 1：libavif HDR AVIF、CICP/gain map 探测、HDR 详情回退和 Docker-first 环境，见 [docs/images.md#hdr](docs/images.md#hdr)。
 - [x] 低内存保护：同时只执行一个图片转换阶段；普通 dispatch 客户端超时 360 秒，上传 XHR 不设客户端超时；Vitest 单测/集成测试超时 180 秒。
 - [ ] 新投稿人工验收：依次检查无预览占位、绿色胶带、一次性显影、点击缩略图翻面倒数 5 秒。检查翻面期间完成只贴一次新胶带、未翻面时先撕后贴，确认投票选择不丢、撤稿不等缩略图。
+- [ ] 换图与失败态人工验收：换图受理后旧图在源站立即 404，本人视图到彩炮开始才切到新状态（滚动回顶 600ms / 已在顶部两种情况），其他观众立即看到旧图撤下；编辑成功仍播大感谢和彩纸；旧图 PROCESSING 时再次换图取消旧任务且不增加失败次数；连续失败 3 次显示“啊哦，图片处理失败”，后台重建后恢复；只改介绍不进入换图受理。
 - [x] 1 核、1 GB、禁用 swap 的本地容器：JPEG HDR 运行时收到 HEIC，上传后受理在 2 秒目标内，实测见 [分阶段调度与恢复](docs/images.md#分阶段调度与恢复)。线上耗时需看 VPS 日志。
 - [x] Node 26 下 Docker check 的 FileHandle GC 报错：根因是测试里 4 处图片响应没有消费 body（`readImageStream` 先 `fs.open`，未消费的响应把 FileHandle 留到 GC）；已改为消费并断言响应体，Docker check 连续通过。
 - [ ] 浏览器 UI 交互测试（公开页投稿/投票、后台编辑、配置表单）。

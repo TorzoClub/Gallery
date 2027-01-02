@@ -71,7 +71,7 @@ CORS_ORIGINS=http://10.0.0.5:3000
 ### 监听地址与公开 URL
 
 - `HTTP_HOSTNAME` 是服务器绑定地址，不是域名，也不是 `Host` 校验：`0.0.0.0` 监听所有网卡，`127.0.0.1` 仅本机，`10.0.0.5` 仅该网卡。浏览器不能直接访问 `0.0.0.0`。
-- 演示显影：在 `.env.development` 设 `SUBMISSION_STAGE_DELAY_MS=30000`，重启 `pnpm dev` 或重新执行 `docker compose -f compose.dev.yaml up`。该值不影响受理和投稿机的进纸、回顶时长；缩略图完成后等 30 秒再显示，SDR 和 HDR 检测/转换各再等 30 秒才开放大图。跳过的阶段不等待，实际耗时还要加上排队和转换时间。等待不占用转换队列，不影响编辑、头像、后台重建或历史补色。
+- 演示显影：在 `.env.development` 设 `SUBMISSION_STAGE_DELAY_MS=30000`，重启 `pnpm dev` 或重新执行 `docker compose -f compose.dev.yaml up`。该值不影响新投稿/换图的受理和投稿机的进纸、回顶时长；缩略图完成后等 30 秒再显示，SDR 和 HDR 检测/转换各再等 30 秒才开放大图。跳过的阶段不等待，实际耗时还要加上排队和转换时间。等待不占用转换队列，不影响编辑、头像、后台重建或历史补色。
 - `HTTP_PORT` 是唯一 HTTP 端口。development 和 production 都使用它；Vite 不再单独监听端口。
 - `PUBLIC_BASE_URL` 是浏览器实际访问的 origin，用于生成图片绝对 URL；它不控制监听。远程访问时若仍写 `http://localhost:<port>`，图片会指向访问者自己的机器。
 - 三者示例：监听 `0.0.0.0:3000`，并通过 `http://10.0.0.5:3000` 访问时，应设置 `HTTP_HOSTNAME=0.0.0.0`、`HTTP_PORT=3000`、`PUBLIC_BASE_URL=http://10.0.0.5:3000`。
@@ -147,6 +147,7 @@ sharp 输出 AVIF 时每条边最多 16384px（`AVIF_MAX_DIMENSION`），超过�
 - 上传流在 `createUploadHandler` 里边读边算 CRC32，并在超过 `max_upload_bytes` 时中止。
 - 新投稿将临时文件硬链接到 `source/`，再删除临时文件名。`temp/` 和 `source/` 必须在同一支持硬链接的文件系统上，建议整体挂载 storage。
 - `<STORAGE_PATH>/pending-receipts/` 暂存受理标记。重启时先核对相册 JSON，只清理有标记且未被引用的原图和对应预览，不要单独清空此目录。
+- `<STORAGE_PATH>/pending-replacements/` 暂存换图旧文件清理标记。重启时按当前相册 JSON 判断：旧原图已不再被引用就补删旧图及旧预览，否则保留旧图并移除标记；不要单独清空此目录。
 - 创建相片/头像后临时文件立即删除。
 - image pipeline 每 24 小时清理超过 24 小时的 UUIDv7 临时文件。
 - API 进程关闭时会停止清理定时器。
@@ -215,7 +216,7 @@ docker compose run --rm api node dist/server/cli/init-storage.js --storage-path 
 
 ### Storage schema 更新
 
-当前 storage schema 为 v2。旧 v2 相片没有 `processing_status` 时按 `READY` 读取，缺色用暖灰占位，不需要全量重建。旧版的严格校验不接受新增字段，即使同为 v2，回滚也要用兼容数据，见 [部署说明](deploy.md#9-回滚)。
+当前 storage schema 为 v2。旧 v2 相片没有 `processing_status` 时按 `READY` 读取，缺色用暖灰占位，不需要全量重建。快速换图会在相片 JSON 里写入可选 `edit_key` / `edit_fingerprint` 幂等字段；失败态 `processing_failed` 由状态和失败次数实时投影，不单独落盘。旧版的严格校验不接受新增字段，即使同为 v2，回滚也要用兼容数据，见 [部署说明](deploy.md#9-回滚)。
 
 从旧 storage 升级前先备份整个 storage 目录，然后在服务停止、storage lock 未被占用时执行：
 
@@ -300,7 +301,7 @@ pnpm start
 - 同一 storage 只运行一个 API 主进程；转换子进程只写临时产物，主进程发布正式文件并写 JSON
 - 反向代理直接转发到 Hono，不需要单独的静态服务器
 - SSE `/events/pool` 和 `/admin/events/pool` 必须关闭响应 buffering；nginx 使用 `proxy_buffering off`，并将 `proxy_read_timeout` 设为大于 15 秒心跳间隔
-- `/upload-image` 用 XHR，不设客户端超时；普通 dispatch 请求的客户端超时为 360 秒。`acceptSubmission` 不等编码，旧 `submitPhoto`、换图和后台重建仍同步等待。nginx 对上传与 mutation 的 `proxy_read_timeout`、`proxy_send_timeout` 建议至少 360 秒
+- `/upload-image` 用 XHR，不设客户端超时；普通 dispatch 请求的客户端超时为 360 秒。`acceptSubmission` 和 `acceptSubmissionEdit` 不等编码，旧 `submitPhoto`、带图的同步 `updateSubmission` 和后台重建仍同步等待。nginx 对上传与 mutation 的 `proxy_read_timeout`、`proxy_send_timeout` 建议至少 360 秒
 - SSE 连接不参与普通静态资源缓存
 
 Docker：

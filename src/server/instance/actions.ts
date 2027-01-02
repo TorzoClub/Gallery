@@ -65,6 +65,7 @@ import type { ImagePipeline } from './prepare-photo'
 import { toClientPhoto, toClientPool } from './to-client-pool'
 import type { ClientMemberView, ClientPool } from '../../shared/client-pool'
 import { BUILD_DATE, GIT_HASH } from '../../shared/build-info'
+import { PHOTO_PROCESSING_FAILURE_LIMIT } from '../../shared/photo-processing'
 
 import {
   adminPoolDto,
@@ -97,6 +98,7 @@ export type QueryContext = {
 
 export type PreparationContext = QueryContext & {
   receivePhoto: ImagePipeline['receivePhoto']
+  receiveReplacement: ImagePipeline['receiveReplacement']
   submissionIntent(key: string, token: string, release: boolean): void
   preparePhoto: ImagePipeline['preparePhoto']
   prepareAvatar: ImagePipeline['prepareAvatar']
@@ -193,6 +195,15 @@ const AcceptSubmissionSchema = SubmissionCreateSchema.extend({
   preview: previewSchema.optional(),
 })
 
+const EditSubmissionSchema = z.object({
+  photo_id: idSchema,
+  qq_num: qqSchema,
+  desc: z.string().optional(),
+  temp_id: tempIdSchema,
+  request_id: z.uuidv4(),
+  preview: previewSchema.optional(),
+}).strict()
+
 function submissionTarget(ctx: QueryContext, payload: z.infer<typeof AcceptSubmissionSchema>) {
   const member = findMemberByQQ(ctx.pool, asQQNumber(payload.qq_num))
   const gallery = findGallery(ctx.pool, toGalleryID(payload.gallery_id))
@@ -201,11 +212,33 @@ function submissionTarget(ctx: QueryContext, payload: z.infer<typeof AcceptSubmi
   if (existing?.submission_key === payload.request_id && existing.submission_fingerprint === fingerprint) {
     return { member, gallery, fingerprint, existing }
   }
-  if (existing || ctx.pool.galleries.some(item => item.photos.some(photo => photo.submission_key === payload.request_id))) {
+  if (existing || ctx.pool.galleries.some(item => item.photos.some(photo =>
+    photo.submission_key === payload.request_id || photo.edit_key === payload.request_id,
+  ))) {
     throw conflict('请勿重复投稿或更改已受理的请求')
   }
   assertCanSubmit(gallery, ctx.now)
   return { member, gallery, fingerprint, existing: undefined }
+}
+
+function submissionEditTarget(ctx: QueryContext, payload: z.infer<typeof EditSubmissionSchema>) {
+  const member = findMemberByQQ(ctx.pool, asQQNumber(payload.qq_num))
+  const found = findPhoto(ctx.pool, toPhotoID(payload.photo_id))
+  ensurePhotoAuthor(found.photo, Number(member.id))
+  const fingerprint = createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+  if (found.photo.edit_key === payload.request_id && found.photo.edit_fingerprint === fingerprint) {
+    return { member, found, fingerprint, existing: found.photo }
+  }
+  const key_used = ctx.pool.galleries.some(item => item.photos.some(photo =>
+    photo.submission_key === payload.request_id || photo.edit_key === payload.request_id,
+  ))
+  if (key_used) {
+    throw conflict('请勿重复使用或更改已受理的请求')
+  }
+  if (!galleryCanSubmission(ctx.now, found.gallery)) {
+    throw forbidden('当前不在投稿期间，不能编辑投稿')
+  }
+  return { member, found, fingerprint, existing: undefined }
 }
 
 const SubmissionUpdateSchema = z.object({
@@ -421,15 +454,30 @@ export const queries = {
 
 export const mutations = {
   submissionIntent: defineMutation({
-    schema: SubmissionLookupSchema.extend({ intent_id: z.uuidv4(), release: z.boolean() }),
+    schema: SubmissionLookupSchema.extend({
+      intent_id: z.uuidv4(),
+      release: z.boolean(),
+      photo_id: idSchema.optional(),
+    }),
     admin: false,
     prepare: async (ctx, payload) => {
       const member = findMemberByQQ(ctx.pool, asQQNumber(payload.qq_num))
       const gallery = findGallery(ctx.pool, toGalleryID(payload.gallery_id))
       if (!payload.release) {
-        assertCanSubmit(gallery, ctx.now)
-        if (memberHasSubmitted(gallery, member.id)) {
-          throw conflict('该成员已有投稿')
+        if (payload.photo_id !== undefined) {
+          const photo = findPhoto(ctx.pool, toPhotoID(payload.photo_id))
+          ensurePhotoAuthor(photo.photo, Number(member.id))
+          if (photo.gallery.id !== gallery.id) {
+            throw badRequest('相片不属于该相册')
+          }
+          if (!galleryCanSubmission(ctx.now, gallery)) {
+            throw forbidden('当前不在投稿期间，不能编辑投稿')
+          }
+        } else {
+          assertCanSubmit(gallery, ctx.now)
+          if (memberHasSubmitted(gallery, member.id)) {
+            throw conflict('该成员已有投稿')
+          }
         }
       }
       ctx.submissionIntent(`${gallery.id}:${member.id}`, payload.intent_id, payload.release)
@@ -467,6 +515,74 @@ export const mutations = {
       return {
         pool: next.pool,
         result: publicPhotoDto({ ...next, env: ctx.env, instance_hash: ctx.instance_hash, hide_member: true }),
+      }
+    },
+  }),
+
+  acceptSubmissionEdit: defineMutation({
+    schema: EditSubmissionSchema,
+    admin: false,
+    prepare: async (ctx, payload) => {
+      const target = submissionEditTarget(ctx, payload)
+      if (target.existing) {
+        return undefined
+      }
+      const { photo, gallery } = target.found
+      return ctx.receiveReplacement({
+        gallery_id: gallery.id,
+        photo_id: photo.id,
+        temp_id: payload.temp_id,
+        desc: payload.desc ?? photo.desc,
+        index: photo.index,
+        member_id: photo.member_id,
+        old_src: photo.src,
+        old_preview_url: photo.preview_url ?? null,
+        preview: payload.preview,
+      })
+    },
+    commit: (ctx, payload, prepared) => {
+      const target = submissionEditTarget(ctx, payload)
+      const { photo, gallery } = target.found
+      if (target.existing) {
+        return {
+          pool: ctx.pool,
+          result: publicPhotoDto({
+            pool: ctx.pool, gallery, photo: target.existing,
+            env: ctx.env, instance_hash: ctx.instance_hash,
+          }),
+        }
+      }
+      if (!prepared) {
+        throw conflict('原投稿已撤回')
+      }
+      if (photo.src !== prepared.old_src) {
+        throw conflict('相片已更换')
+      }
+      const next = poolUpdatePhoto(ctx.pool, ctx.now, gallery.id, photo.id, prepared.same_content
+        ? {
+            ...(payload.desc === undefined ? {} : { desc: payload.desc }),
+            edit_key: payload.request_id,
+            edit_fingerprint: target.fingerprint,
+          }
+        : {
+            ...(payload.desc === undefined ? {} : { desc: payload.desc }),
+            src: prepared.draft.src,
+            width: prepared.draft.width,
+            height: prepared.draft.height,
+            average_color: prepared.draft.average_color ?? null,
+            preview_url: prepared.draft.preview_url ?? null,
+            has_hdr_optimized: false,
+            processing_status: 'RECEIVED',
+            processing_failures: 0,
+            edit_key: payload.request_id,
+            edit_fingerprint: target.fingerprint,
+          })
+      return {
+        pool: next.pool,
+        result: publicPhotoDto({
+          pool: next.pool, gallery: next.gallery, photo: next.photo,
+          env: ctx.env, instance_hash: ctx.instance_hash,
+        }),
       }
     },
   }),
@@ -963,7 +1079,8 @@ export const mutations = {
     admin: true,
     prepare: async (ctx, payload) => {
       const found = findPhoto(ctx.pool, toPhotoID(payload.photo_id))
-      if ((found.photo.processing_status ?? 'READY') !== 'READY' && (found.photo.processing_failures ?? 0) < 3) {
+      if ((found.photo.processing_status ?? 'READY') !== 'READY' &&
+          (found.photo.processing_failures ?? 0) < PHOTO_PROCESSING_FAILURE_LIMIT) {
         throw conflict('相片正在处理中')
       }
       const { id, src } = found.photo

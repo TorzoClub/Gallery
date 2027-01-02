@@ -67,6 +67,7 @@ export default function AdminPhotoCard({
       trigger={(
         <PhotoCard
           id={photo.id}
+          showFailureLabel={false}
           width={scatter.card_width}
           tilt={{ rotate: scatter.rotate, x: scatter.offset_x }}
           tape={{ x: scatter.tape_x, rotate: scatter.tape_rotate }}

@@ -61,6 +61,10 @@ export type PreparedPhoto = PhotoDraft & {
   discard(): Promise<void>
 }
 
+export type PreparedPhotoReplacement =
+  | { same_content: true; old_src: string; discard(): Promise<void> }
+  | { same_content: false; old_src: string; draft: PhotoDraft; marker: string; discard(): Promise<void> }
+
 export type PreparedAvatar = {
   member_id: MemberID
   avatar_src: string
@@ -77,8 +81,20 @@ export type ImagePipeline = {
     member_id: MemberID
     preview?: PreviewInput
   }): Promise<PreparedPhoto>
+  receiveReplacement(input: {
+    gallery_id: GalleryID
+    photo_id: PhotoID
+    temp_id: string
+    desc: string
+    index: number
+    member_id: MemberID
+    old_src: string
+    old_preview_url: string | null
+    preview?: PreviewInput
+  }): Promise<PreparedPhotoReplacement>
   recoverReceipts(pool: Pool): Promise<void>
   finishReceipt(src: string): Promise<void>
+  finishReplacement(pool: Pool, new_src: string): Promise<void>
   storeTempImage(input: {
     stream: Readable
     temp_id: string
@@ -119,6 +135,16 @@ function sourceNamesOfPool(pool: Pool): Set<string> {
     gallery.photos.forEach((photo) => used.add(photo.src))
   })
   pool.members.forEach((member) => used.add(member.avatar_src))
+  return used
+}
+
+function previewUrlsOfPool(pool: Pool): Set<string> {
+  const used = new Set<string>()
+  pool.galleries.forEach((gallery) => {
+    gallery.photos.forEach((photo) => {
+      if (photo.preview_url) used.add(photo.preview_url)
+    })
+  })
   return used
 }
 
@@ -376,8 +402,44 @@ export function createImagePipeline(options: {
 
   // 原图先于 gallery JSON 落盘。只回收有明确接收标记的文件，不能扫描删除其他孤立原图。
   const receipts = path.join(storage.paths.root, 'pending-receipts')
+  const replacements = path.join(storage.paths.root, 'pending-replacements')
   async function finishReceipt(src: string): Promise<void> {
     await fs.rm(path.join(receipts, src), { force: true })
+  }
+
+  function replacementMarkerPath(new_src: string): string {
+    return path.join(replacements, `${new_src}.json`)
+  }
+
+  // 旧图不能在新原图真正落盘前删除。替换标记让崩溃后的启动能按当前 Pool 判断：
+  // 旧 source 已不再被引用就清理旧图；仍被引用（提交未发生）就只移除标记，保持旧图完整。
+  async function cleanupReplacement(marker_path: string, pool: Pool): Promise<void> {
+    let raw: string
+    try {
+      raw = await fs.readFile(marker_path, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw error
+    }
+    let marker: { old_source?: unknown; old_preview_url?: unknown }
+    try {
+      marker = JSON.parse(raw) as { old_source?: unknown; old_preview_url?: unknown }
+    } catch (error) {
+      throw new Error(`替换标记损坏: ${marker_path}`, { cause: error })
+    }
+    if (typeof marker.old_source === 'string' && !sourceNamesOfPool(pool).has(marker.old_source)) {
+      await storage.removeImage(marker.old_source)
+    }
+    if (typeof marker.old_preview_url === 'string' &&
+        !previewUrlsOfPool(pool).has(marker.old_preview_url)) {
+      await removePreview(storage, marker.old_preview_url)
+    }
+    await fs.rm(marker_path, { force: true })
+  }
+
+  async function finishReplacement(pool: Pool, new_src: string): Promise<void> {
+    if (!/^photo-\d+-\d+-[a-f0-9]{8}\.[a-z]+$/.test(new_src)) return
+    await cleanupReplacement(replacementMarkerPath(new_src), pool)
   }
 
   async function recoverReceipts(pool: Pool): Promise<void> {
@@ -392,6 +454,11 @@ export function createImagePipeline(options: {
         await removePreview(storage, await fs.readFile(path.join(receipts, src), 'utf8'))
       }
       await finishReceipt(src)
+    }
+    await ensureDir(replacements)
+    for (const name of await fs.readdir(replacements)) {
+      if (!name.endsWith('.json')) continue
+      await cleanupReplacement(path.join(replacements, name), pool)
     }
   }
 
@@ -428,6 +495,70 @@ export function createImagePipeline(options: {
         id: input.photo_id, member_id: input.member_id, desc: input.desc, index: 0,
         src, width: meta.width, height: meta.height, has_hdr_optimized: false,
         processing_status: 'RECEIVED', ...preview, discard,
+      }
+    } catch (error) {
+      await discard()
+      throw error
+    } finally {
+      await discardTemp(input.temp_id, temp_filename)
+    }
+  }
+
+  const receiveReplacement: ImagePipeline['receiveReplacement'] = async input => {
+    const { meta, temp_filename } = await loadTemp(input.temp_id)
+    const src = `photo-${input.gallery_id}-${input.photo_id}-${crc32ToHex(meta.crc32)}.${meta.format}`
+    const source = storage.imagePath('source', src)
+    let created = false
+    let preview_url: string | undefined
+    let marker_path: string | undefined
+    const discard = async () => {
+      if (created) {
+        await fs.rm(source, { force: true })
+      }
+      if (preview_url && preview_url !== input.old_preview_url) {
+        await removePreview(storage, preview_url)
+      }
+      await finishReceipt(src)
+      if (marker_path !== undefined) {
+        await fs.rm(marker_path, { force: true })
+      }
+    }
+    try {
+      assertDerivableImage(meta, getConfig())
+      // 同一份字节重新上传：图片本身没有变化，不重建也不重置处理状态。
+      if (src === input.old_src) {
+        return { same_content: true, old_src: input.old_src, discard: async () => {} }
+      }
+      const preview = input.preview ? await savePreview(storage, input.photo_id, input.preview) : undefined
+      preview_url = preview?.preview_url
+      await fs.writeFile(path.join(receipts, src), preview_url ?? '', { flag: 'wx', mode: 0o600 })
+      await ensureDir(replacements)
+      marker_path = replacementMarkerPath(src)
+      await fs.writeFile(marker_path, JSON.stringify({
+        old_source: input.old_src,
+        old_preview_url: input.old_preview_url,
+      }), { flag: 'wx', mode: 0o600 })
+      // 同一 storage 内建立硬链接，避免读回或复制整张照片。
+      await fs.link(storage.tempPath(temp_filename), source)
+      created = true
+      const handle = await fs.open(source, 'r')
+      try {
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
+      return {
+        same_content: false,
+        old_src: input.old_src,
+        draft: {
+          id: input.photo_id, member_id: input.member_id, desc: input.desc, index: input.index,
+          src, width: meta.width, height: meta.height, has_hdr_optimized: false,
+          processing_status: 'RECEIVED', processing_failures: 0,
+          average_color: preview?.average_color ?? null,
+          preview_url: preview?.preview_url ?? null,
+        },
+        marker: marker_path,
+        discard,
       }
     } catch (error) {
       await discard()
@@ -655,7 +786,9 @@ export function createImagePipeline(options: {
   return {
     sequence: imageSequence,
     receivePhoto,
+    receiveReplacement,
     finishReceipt,
+    finishReplacement,
     recoverReceipts,
     storeTempImage,
     preparePhoto,

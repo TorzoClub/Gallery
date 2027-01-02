@@ -7,8 +7,13 @@ import { getClientPoolState } from 'pool/store'
 const RENEW_MS = 20_000
 const MAX_INTENT_MS = 5 * 60_000
 
-/** 仅在确认可新投稿且表单可见时续租。调度提示失败不影响受理。 */
-export function useSubmissionIntent(enabled: boolean, gallery_id: number | null, qq_num: string | null) {
+/** 新投稿或换图上传期间按租约优先；调度提示失败不影响受理。 */
+export function useSubmissionIntent(
+  enabled: boolean,
+  gallery_id: number | null,
+  qq_num: string | null,
+  photo_id: number | null = null,
+) {
   const deadline = useRef<number | null>(null)
   useEffect(() => {
     if (!enabled || gallery_id === null || !qq_num) return
@@ -18,7 +23,11 @@ export function useSubmissionIntent(enabled: boolean, gallery_id: number | null,
 
     deadline.current ??= Date.now() + MAX_INTENT_MS
     const expires = Math.min(deadline.current, Date.parse(gallery.submission_expire))
-    const member = { gallery_id, qq_num: Number(qq_num) }
+    const member = {
+      gallery_id,
+      qq_num: Number(qq_num),
+      ...(photo_id === null ? {} : { photo_id }),
+    }
     let intent_id: string | null = null
     let timer: number | undefined
 
@@ -61,5 +70,5 @@ export function useSubmissionIntent(enabled: boolean, gallery_id: number | null,
       window.removeEventListener('pageshow', sync)
       stop()
     }
-  }, [enabled, gallery_id, qq_num])
+  }, [enabled, gallery_id, qq_num, photo_id])
 }

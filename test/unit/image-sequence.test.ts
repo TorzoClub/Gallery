@@ -128,4 +128,32 @@ describe('image processing sequence', () => {
     await expect(failed).rejects.toThrow('image failed')
     await expect(sequence(async () => 'next')).resolves.toBe('next')
   })
+
+  it('cancels queued and active work for one key without requeuing or failing other work', async () => {
+    const sequence = CreateImageSequence()
+    const gate = deferred()
+    const events: string[] = []
+    const active = sequence(async () => {
+      events.push('active:start')
+      await gate.promise
+      events.push('active:end')
+    }, 0, 'photo:1')
+    const pending = sequence(async () => {
+      events.push('pending:should-not-run')
+    }, 0, 'photo:1')
+    const other = sequence(async () => {
+      events.push('other')
+      return 'ok'
+    }, 0, 'photo:2')
+
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(events).toEqual(['active:start'])
+    sequence.cancel('photo:1')
+    await expect(active).rejects.toThrow('canceled')
+    await expect(pending).rejects.toThrow('canceled')
+    gate.resolve()
+    await expect(other).resolves.toBe('ok')
+    await sequence.close()
+    expect(events).toEqual(['active:start', 'active:end', 'other'])
+  })
 })

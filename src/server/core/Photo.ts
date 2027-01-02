@@ -29,6 +29,8 @@ export type PhotoDraft = PhotoProcessing & {
   member_id: MemberID
   submission_key?: string
   submission_fingerprint?: string
+  edit_key?: string
+  edit_fingerprint?: string
   processing_failures?: number
 }
 
@@ -82,6 +84,12 @@ export function checkPhoto(photo: Photo): Photo {
       (!Number.isSafeInteger(photo.processing_failures) || photo.processing_failures < 0)) {
     throw badRequest('相片 processing_failures 必须是非负整数')
   }
+  if (photo.edit_key !== undefined && typeof photo.edit_key !== 'string') {
+    throw badRequest('相片 edit_key 必须是字符串')
+  }
+  if (photo.edit_fingerprint !== undefined && typeof photo.edit_fingerprint !== 'string') {
+    throw badRequest('相片 edit_fingerprint 必须是字符串')
+  }
 
   checkDate('created_at', photo.created_at)
   checkDate('updated_at', photo.updated_at)
@@ -109,6 +117,8 @@ export function createPhoto(draft: PhotoDraft, now: Date): Photo {
     preview_url: draft.preview_url,
     submission_key: draft.submission_key,
     submission_fingerprint: draft.submission_fingerprint,
+    edit_key: draft.edit_key,
+    edit_fingerprint: draft.edit_fingerprint,
     processing_failures: draft.processing_failures,
     member_id: draft.member_id,
     created_at: now,

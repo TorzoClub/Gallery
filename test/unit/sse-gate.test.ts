@@ -157,3 +157,63 @@ describe('new submission photo gate', () => {
     expect(ids()).toEqual([4])
   })
 })
+
+describe('edit submission photo gate', () => {
+  function photo(id: number, updated_at: string, processing_status: ClientPhotoBase['processing_status']) {
+    return {
+      id,
+      index: id,
+      desc: '',
+      src: `photo-1-${id}-0000000a.jpg`,
+      format: 'jpg',
+      width: 1,
+      height: 1,
+      has_hdr_optimized: false,
+      member_id: null,
+      processing_status,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at,
+    }
+  }
+
+  function event(photos: ReturnType<typeof photo>[]) {
+    return { galleries: [{ id: 1, in_event: true as const, photos }] }
+  }
+
+  it('keeps the old photo while other photos update, then releases the latest snapshot', () => {
+    let visible: ClientPhotosEvent = event([])
+    const gate = createSubmissionPhotoGate(next => { visible = next })
+    const old = photo(2, '2026-01-01T00:00:00.000Z', 'READY')
+    const hold = gate.beginEdit(1, 2, old, 1)
+    gate.receive(event([
+      photo(1, '2026-01-01T00:00:01.000Z', 'RECEIVED'),
+      photo(2, '2026-01-01T00:00:01.000Z', 'RECEIVED'),
+    ]))
+    expect(visible.galleries[0]?.photos.map(item => item.id)).toEqual([1, 2])
+    expect(visible.galleries[0]?.photos[1]).toBe(old)
+    expect(visible.galleries[0]?.photos[1]?.processing_status).toBe('READY')
+    expect(visible.galleries[0]?.photos[0]?.processing_status).toBe('RECEIVED')
+
+    gate.receive(event([
+      photo(1, '2026-01-01T00:00:01.000Z', 'RECEIVED'),
+      photo(2, '2026-01-01T00:00:02.000Z', 'THUMB_READY'),
+    ]))
+    expect(visible.galleries[0]?.photos[1]).toBe(old)
+    hold.release()
+    expect(visible.galleries[0]?.photos[1]?.processing_status).toBe('THUMB_READY')
+    hold.release()
+    expect(visible.galleries[0]?.photos[1]?.processing_status).toBe('THUMB_READY')
+  })
+
+  it('keeps the old photo in place even when a snapshot temporarily omits it', () => {
+    let visible: ClientPhotosEvent = event([])
+    const gate = createSubmissionPhotoGate(next => { visible = next })
+    const old = photo(2, '2026-01-01T00:00:00.000Z', 'READY')
+    const hold = gate.beginEdit(1, 2, old, 0)
+    gate.receive(event([photo(1, '2026-01-01T00:00:01.000Z', 'READY')]))
+    expect(visible.galleries[0]?.photos.map(item => item.id)).toEqual([2, 1])
+    expect(visible.galleries[0]?.photos[0]).toBe(old)
+    hold.release()
+    expect(visible.galleries[0]?.photos.map(item => item.id)).toEqual([1])
+  })
+})

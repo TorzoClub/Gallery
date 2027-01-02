@@ -96,9 +96,9 @@ Admin 前端通过 `fetch` 读取 SSE 流，而不是 `EventSource`，因此 tok
 
 ## 公开投稿
 
-`submissionIntent`、`acceptSubmission` 和旧的 `submitPhoto` 都是公开 mutation，不需要管理员 JWT。`intent_id` 只标记临时调度意向，`request_id` 只用于确认同一次受理；都不能代替成员、投稿时间和重复投稿校验。
+`submissionIntent`、`acceptSubmission`、`acceptSubmissionEdit` 和旧的 `submitPhoto` 都是公开 mutation，不需要管理员 JWT。`intent_id` 只标记临时调度意向，`request_id` 只用于确认同一次受理/换图；都不能代替成员、投稿时间、作者归属和重复投稿校验。换图意向带 `photo_id`，只允许投稿者自己在投稿期内使用。
 
-ClientPool、公开 SSE 和公开投稿响应不返回真实 QQ、受理凭据、意向 ID 或重试信息。`acceptSubmission` 返回 `member: null`，`submitPhoto`、`updateSubmission` 和 `cancelSubmission` 的成员对象中 `qq_num` 为 `null`。`processing_failures` 只在后台显示，手动重建走受保护的 `adminRefreshThumb`。
+ClientPool、公开 SSE 和公开投稿响应不返回真实 QQ、受理凭据、意向 ID、编辑幂等键或重试信息。`acceptSubmission` 返回 `member: null`，`submitPhoto`、`updateSubmission`、`acceptSubmissionEdit` 和 `cancelSubmission` 的成员对象中 `qq_num` 为 `null`。`processing_failures` 只在后台显示，公共只暴露 `processing_failed` 布尔值用于“啊哦，图片处理失败”提示；手动重建走受保护的 `adminRefreshThumb`。
 
 ## 安全说明
 

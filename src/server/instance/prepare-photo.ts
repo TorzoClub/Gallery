@@ -154,12 +154,13 @@ export function createImagePipeline(options: {
   logger?: Logger
   now?: () => number
   cleanup_interval_ms?: number
+  image_processing_timeout_ms?: number
 }): ImagePipeline {
   const { storage, getConfig, logger } = options
   const now = options.now ?? Date.now
   const cleanup_interval_ms = options.cleanup_interval_ms ?? TEMP_CLEANUP_INTERVAL_MS
   const temp_metadata = new Map<string, TempMetadata>()
-  const imageSequence = CreateImageSequence(logger)
+  const imageSequence = CreateImageSequence(logger, options.image_processing_timeout_ms)
   let closing = false
   let cleanup_promise: Promise<void> | null = null
 

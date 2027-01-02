@@ -199,6 +199,7 @@ QQ number 是成员身份的一部分，创建后不可修改。`adminUpdateMemb
 1. 对比最新 ClientPool 和页面状态。快照已是 `READY` 时检查 `/events/pool` 是否重连、nginx 是否关闭 buffering；重连跳过中间状态是正常的。
 2. 仍未就绪时看队列等待和分阶段日志。同一时刻只跑一个转换阶段，新稿缩略图优先。内存余量不确定时会终止低优先级阶段再重跑，不算失败。
 3. 后台查看 `processing_failures`，检查磁盘空间、原图和编码工具。缩略图或 SDR 连续失败 3 次会停止自动重试，仍保留原稿；公共页显示“啊哦，图片处理失败”。排除原因后用“重新生成图片”（`adminRefreshThumb`）重建，不必撤稿重投；投稿期内作者也可以再次换图。抢占或取消旧换图任务不算失败。
+4. 日志出现 `image-worker 超时（…s）` 或 `python3 超时（…s）` 时，当前命令或处理段已超过 `IMAGE_PROCESSING_TIMEOUT_SECONDS`（默认 1800 秒）。慢机器上的大图全尺寸 HEIC/AVIF 编码可能需要很久；确认实际耗时后可以调大该环境变量并重启 API，再执行“重新生成图片”。
 
 ## storage lock 冲突
 

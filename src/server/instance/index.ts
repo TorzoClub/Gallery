@@ -142,6 +142,7 @@ export async function createInstance(options: CreateInstanceOptions): Promise<In
     storage,
     getConfig: () => instance_config,
     logger,
+    image_processing_timeout_ms: env.image_processing_timeout_ms,
   })
 
   let pool_json_cache: PoolJsonCache | null = null

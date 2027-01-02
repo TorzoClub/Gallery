@@ -1,4 +1,5 @@
 import type { Logger } from '../logger'
+import { DEFAULT_IMAGE_PROCESSING_TIMEOUT_MS } from '../config/env'
 import { startImageProcess, type ImageTask } from './image-process'
 
 export type { ImageTask }
@@ -30,7 +31,10 @@ type Job = {
 }
 
 /** 同级 FIFO，始终只有一个转换占用内存。旧调用可能已经写入正式文件，不能中断重放。 */
-export function CreateImageSequence(logger?: Logger): ImageSequence {
+export function CreateImageSequence(
+  logger?: Logger,
+  image_processing_timeout_ms = DEFAULT_IMAGE_PROCESSING_TIMEOUT_MS,
+): ImageSequence {
   const pending: Job[] = []
   const leases = new Map<string, number>()
   const initialized = new Set<string>()
@@ -124,7 +128,11 @@ export function CreateImageSequence(logger?: Logger): ImageSequence {
     key?: string,
   ): Promise<boolean> {
     return enqueue(async () => {
-      worker = startImageProcess(input, !initialized.has(input.temp_dir))
+      worker = startImageProcess(
+        input,
+        !initialized.has(input.temp_dir),
+        image_processing_timeout_ms,
+      )
       initialized.add(input.temp_dir)
       const written = await worker.result
       worker = undefined

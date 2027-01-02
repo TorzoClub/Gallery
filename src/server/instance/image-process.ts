@@ -4,8 +4,8 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { apiError, type ApiError } from '../common/error'
 import type { ImageFormat } from '../common/image-name'
+import { DEFAULT_IMAGE_PROCESSING_TIMEOUT_MS } from '../config/env'
 import type { InstanceConfig } from '../config/instance'
-import { IMAGE_COMMAND_TIMEOUT_MS } from './image-command'
 
 export type ImageTask = {
   stage: 'thumb' | 'sdr' | 'hdr' | 'avatar'
@@ -28,11 +28,14 @@ const source = import.meta.url.endsWith('.ts')
 const worker = new URL(source ? './image-worker.ts'
   : import.meta.url.includes('/cli/') ? '../image-worker.js' : './image-worker.js', import.meta.url)
 
-/** 每个命令独享 180s；启动、Sharp 和命令间的处理也各有兜底上限。 */
-export function createImageTimer(expired: (command: string) => void) {
+/** 每个命令独立计时；启动、Sharp 和命令间的处理也各有同样的超时上限。 */
+export function createImageTimer(
+  expired: (command: string) => void,
+  timeout_ms = DEFAULT_IMAGE_PROCESSING_TIMEOUT_MS,
+) {
   let timer: NodeJS.Timeout | undefined
   let command = 'image-worker'
-  let remaining = IMAGE_COMMAND_TIMEOUT_MS
+  let remaining = timeout_ms
   let started = 0
   let paused = false
 
@@ -44,7 +47,7 @@ export function createImageTimer(expired: (command: string) => void) {
   return {
     reset(name: string | null) {
       clearTimeout(timer)
-      remaining = IMAGE_COMMAND_TIMEOUT_MS
+      remaining = timeout_ms
       command = name ?? 'image-worker'
       if (!paused) arm()
     },
@@ -108,7 +111,11 @@ async function removeAbandonedWork(root: string): Promise<void> {
   }
 }
 
-export function startImageProcess(task: ImageTask, sweep = false) {
+export function startImageProcess(
+  task: ImageTask,
+  sweep = false,
+  timeout_ms = DEFAULT_IMAGE_PROCESSING_TIMEOUT_MS,
+) {
   let paused = false
   let stopped: Error | undefined
   let pid: number | undefined
@@ -175,7 +182,11 @@ export function startImageProcess(task: ImageTask, sweep = false) {
       : undefined
     guard?.on('error', stop)
     guard?.stdin.on('error', stop)
-    timer = createImageTimer(command => stop(new Error(`${command} 超时（180s）`)))
+    const timeout_seconds = Math.round(timeout_ms / 1000)
+    timer = createImageTimer(
+      command => stop(new Error(`${command} 超时（${timeout_seconds}s）`)),
+      timeout_ms,
+    )
     if (pid !== undefined) {
       if (paused && signalGroup(pid, 'SIGSTOP')) timer.pause()
       child.send(input, error => {

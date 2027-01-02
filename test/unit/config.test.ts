@@ -32,6 +32,19 @@ describe('env config', () => {
     }
   })
 
+  it('defaults image processing timeout to 1800 seconds and validates it', () => {
+    expect(loadEnvConfig(base_env).image_processing_timeout_ms).toBe(1_800_000)
+    const parse = (value: string) => loadEnvConfig({
+      ...base_env,
+      IMAGE_PROCESSING_TIMEOUT_SECONDS: value,
+    })
+    expect(parse('3600').image_processing_timeout_ms).toBe(3_600_000)
+    expect(parse('2147483').image_processing_timeout_ms).toBe(2_147_483_000)
+    for (const invalid of ['0', '-1', '0.5', '30s', '2147484']) {
+      expect(() => parse(invalid)).toThrow(/IMAGE_PROCESSING_TIMEOUT_SECONDS/)
+    }
+  })
+
   it('normalizes paths and CORS', () => {
     const config = loadEnvConfig(base_env)
     expect(config.api_base_path).toBe('/torzo-gallery-server')

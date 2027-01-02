@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 
-export const IMAGE_COMMAND_TIMEOUT_MS = 180_000
+/** worker 之外的启动/探测类图片命令超时；worker 内由父进程按图片处理超时计时。 */
+export const IMAGE_HELPER_COMMAND_TIMEOUT_MS = 180_000
 
 // 只在单任务 worker 内设置。SIGSTOP 期间 worker 自己的 Wall Clock 定时器仍会过期，
 // 因而由组外的父进程对每个命令单独计时；普通调用保留 execFile 的超时。
@@ -14,7 +15,7 @@ export function runImageCommand(command: string, args: string[]): Promise<{ stdo
   return new Promise((resolve, reject) => {
     report?.(command)
     execFile(command, args, {
-      timeout: report ? 0 : IMAGE_COMMAND_TIMEOUT_MS,
+      timeout: report ? 0 : IMAGE_HELPER_COMMAND_TIMEOUT_MS,
       killSignal: 'SIGKILL',
       maxBuffer: 4 * 1024 * 1024,
     }, (error, stdout, stderr) => {

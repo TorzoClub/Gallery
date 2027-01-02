@@ -1,9 +1,18 @@
 import path from 'node:path'
 import * as z from 'zod'
 
+export const DEFAULT_IMAGE_PROCESSING_TIMEOUT_SECONDS = 1800
+export const DEFAULT_IMAGE_PROCESSING_TIMEOUT_MS = DEFAULT_IMAGE_PROCESSING_TIMEOUT_SECONDS * 1000
+
 const EnvSchema = z.object({
   APP_ENV: z.enum(['development', 'test', 'production']).default('development'),
   SUBMISSION_STAGE_DELAY_MS: z.coerce.number().int().min(0).max(2_147_483_647).default(0),
+  IMAGE_PROCESSING_TIMEOUT_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(2_147_483)
+    .default(DEFAULT_IMAGE_PROCESSING_TIMEOUT_SECONDS),
   HTTP_PORT: z.coerce.number().int().min(1).max(65535).default(7001),
   HTTP_HOSTNAME: z.string().min(1).optional(),
   // Deprecated alias kept for existing env files.
@@ -29,6 +38,7 @@ export type AppEnv = z.infer<typeof EnvSchema>['APP_ENV']
 export type EnvConfig = Readonly<{
   app_env: AppEnv
   submission_stage_delay_ms: number
+  image_processing_timeout_ms: number
   http_port: number
   hostname: string
   storage_path: string
@@ -87,6 +97,7 @@ export function loadEnvConfig(input: NodeJS.ProcessEnv = process.env): EnvConfig
   return Object.freeze({
     app_env: env.APP_ENV,
     submission_stage_delay_ms: env.SUBMISSION_STAGE_DELAY_MS,
+    image_processing_timeout_ms: env.IMAGE_PROCESSING_TIMEOUT_SECONDS * 1000,
     http_port: env.HTTP_PORT,
     hostname,
     storage_path,
